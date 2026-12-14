@@ -43,7 +43,7 @@ Extension(HttpBaseUrl)  — configured upstream base URL
 rmcp StreamableHttpService — Host + Origin checks, MAX_HTTP_BODY_SIZE POST guard, JSON-RPC (2024-11-05..=2026-07-28), json_response, cancellation-linked sessions
     ↓
 Intent router           — shared handler registry reused per request with per-tenant client + RouteScope, polymorphic OCP validation/idempotency hooks, ExecutionContext (cancellation + progress), orchestration; journal for supported writes
-Internal execution      — typed Intervals.icu client and optional dynamic dispatch
+Internal execution      — typed Intervals.icu client (per-athlete pacing, 429 cooldown/retry, circuit breaker) and optional dynamic dispatch
 ```
 
 The MCP capability boundary is intentionally smaller than the internal execution layer:
@@ -57,8 +57,9 @@ protocol-agnostic `ExecutionContext` cancellation and progress signals through r
 orchestration while keeping journaled mutations atomic once reserved. OpenAPI operation ids remain
 private implementation capabilities and are neither listed as individual MCP tools nor
 accepted as `tools/call` names. See [ADR-0013](adr/0013-read-only-dynamic-query-seam.md),
-[ADR-0014](adr/0014-native-rmcp-and-mcp-spec-alignment.md), and
-[ADR-0017](adr/0017-activity-annotations-and-blood-lactate.md).
+[ADR-0014](adr/0014-native-rmcp-and-mcp-spec-alignment.md),
+[ADR-0017](adr/0017-activity-annotations-and-blood-lactate.md), and
+[ADR-0018](adr/0018-upstream-pacing-and-rate-limiting.md).
 
 Native `skills/list` and `skills/get` publish eleven embedded coaching skills: one
 per intent and a raw-query workflow. `skills.rs` maps an explicit compile-time

@@ -791,8 +791,8 @@ back to the typed client.
 | `MAX_HTTP_BODY_SIZE` | `4194304` | Request body size limit in bytes applied to both Axum extractors and rmcp's Streamable HTTP POST body guard |
 | `REQUEST_TIMEOUT_SECONDS` | `30` | Time to produce a response on `/auth` and `/mcp`; does not limit an open response stream |
 | `IDLE_TIMEOUT_SECONDS` | `60` | TCP idle time before the first keepalive probe |
-| `MCP_RATE_LIMIT_PER_SECOND` | `5` | Despite the name, seconds to replenish one request per athlete at `/mcp` |
-| `MCP_RATE_LIMIT_BURST` | `15` | Per-athlete burst capacity for `/mcp` |
+| `MCP_RATE_LIMIT_PER_SECOND` | `5` | Requests per second replenished per athlete at `/mcp` |
+| `MCP_RATE_LIMIT_BURST` | `30` | Per-athlete burst capacity for `/mcp` |
 | `JWT_TTL_SECONDS` | `7776000` | Lifetime for JWTs issued by `/auth`, in seconds |
 | `MCP_COOKIE_SECURE` | `true` | Marks UI session cookies `Secure`; `false` or `0` disables it for local HTTP |
 | `MCP_ALLOWED_HOSTS` | `localhost,127.0.0.1,::1` | Allowed `Host` names for rmcp at `/mcp`, not a trusted-proxy setting |

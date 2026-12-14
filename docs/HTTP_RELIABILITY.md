@@ -12,10 +12,17 @@ This document covers the mechanisms that keep the HTTP MCP server resilient unde
 
 | Env var | Default | Description |
 |---------|---------|-------------|
-| `MCP_RATE_LIMIT_PER_SECOND` | 5 | Seconds to replenish one request for an athlete in the current implementation |
-| `MCP_RATE_LIMIT_BURST` | 15 | Burst capacity per athlete |
+| `MCP_RATE_LIMIT_PER_SECOND` | 5 | Requests per second replenished per athlete at `/mcp` |
+| `MCP_RATE_LIMIT_BURST` | 30 | Burst capacity per athlete |
 
-Despite the name, the value is passed to tower-governor's `per_second`, which takes a refill interval in seconds, not a request rate. Invalid values (zero, negative, non-numeric) log a warning and use defaults. `/auth` refills one request every second (burst 3); `/ui` refills one every two seconds (burst 5).
+Invalid values (zero, negative, non-numeric) log a warning and use defaults. `/mcp` translates `MCP_RATE_LIMIT_PER_SECOND` into a nanosecond replenishment period (`1_000_000_000 / rate`) so it matches true requests per second and includes `retry-after` headers on `429` rejections. `/auth` refills one request every second (burst 3); `/ui` refills one every two seconds (burst 5).
+
+### Outbound upstream pacing and `429` recovery
+
+All requests sharing an `IntervalsTransport` (one transport per `(base_url, athlete_id)` pair) pass through an [`UpstreamRateLimiter`](../crates/intervals_icu_client/src/upstream_limiter.rs):
+- Caps concurrent in-flight upstream requests per athlete at `3` and staggers dispatches by `125 ms` (~8 req/s) so multi-tool agent bursts and period detail loops queue orderly instead of flooding Intervals.icu.
+- On `HTTP 429`, parses `Retry-After` (seconds or RFC 2822 HTTP-date) or falls back to exponential backoff (`400 ms`, `800 ms`, `1600 ms`, capped at `5 s`), advances a shared per-transport `cooldown_until` deadline so concurrent callers pause together, releases the concurrency permit while sleeping, and retries cloneable `GET`/`HEAD` requests up to 3 times. Mutating requests (`POST`/`PUT`/`PATCH`/`DELETE`) never auto-retry on `429`.
+- `fetch_period_data` short-circuits remaining per-activity detail fetches if `429` still persists after client retries and appends an explicit partial-coverage warning. See [ADR-0018](adr/0018-upstream-pacing-and-rate-limiting.md).
 
 ### Metrics
 
@@ -54,7 +61,7 @@ Access logs resolve the full public `path` (preserving any `MCP_PUBLIC_BASE_PATH
 `warn` means an operator (or athlete) should look; `info` marks business events worth keeping forever; anything routine or per-request is `debug`/`trace`. In practice:
 - `info`: auth issuance and 4xx access logs (with `user_agent`), single tool-call audit line per invocation (`outcome`, `response_bytes`), session open/close with `client_name`, startup/shutdown, config summary, cache refreshes that succeed.
 - `warn`: 5xx responses (with `user_agent`), JWT refusals, upstream intervals.icu failures (`transport`, `5xx`, `429`, `auth`, `circuit_open`), tool errors and slow calls (`> 10 s`), response serialization failures, rate-limit rejections, invalid config values falling back to defaults, mutex poisoning, panics.
-- `debug`: routine per-request lines (access log on success, authenticated request, router start/completion), expected dynamic OpenAPI `multipart/form-data` operation skips, upstream 4xx/not-found, optional-data gaps (missing histograms), internal fallbacks and retries, engine fetch detail.
+- `debug`: routine per-request lines (access log on success, authenticated request, router start/completion, intermediate retried upstream `429` backoffs), expected dynamic OpenAPI `multipart/form-data` operation skips, upstream 4xx/not-found, optional-data gaps (missing histograms), internal fallbacks and retries, engine fetch detail.
 
 ## Real client IP behind proxies
 

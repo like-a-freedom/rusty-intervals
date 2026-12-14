@@ -1,6 +1,6 @@
 [package]
 name = "intervals_icu_mcp"
-version = "5.1.0"
+version = "5.1.1"
 edition = "2024"
 rust-version = "1.99"
 

@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [5.1.1] - 2026-12-14
+
+### Fixed
+- Attach an `Intervals.icu Recorded Laps (Reference)` table alongside local stream detection in single-workout `analyze_training` interval views when local detection is non-structured or the activity is a trainer/virtual workout (`trainer: true`, `VirtualRun`, `VirtualRide`, or `Treadmill`), so treadmill and device-recorded intervals remain visible.
+- Normalize running and walking `average_cadence` from single-leg cycles/min (`<= 120`) to total steps per minute (`spm`) and format cycling cadence in `rpm`; render percentage `icu_intensity` values (`> 2.5`) as decimal + percentage (e.g., `0.81 (80.9%)`); hide cycling `Power-Duration Anchors` (`eFTP`/`W'`/`pMax`) on non-power running, walking, and swimming workouts.
+
+### Changed
+- Reuse the single shared `IntentRouter` across HTTP `tools/call` invocations via per-request `IntervalsClient` dispatch (`route_with_client_and_context`) instead of rebuilding all ten intent handlers on every call, and demote duplicate router start/completion logs to `DEBUG` so the structured audit line remains the single `INFO` event per tool call.
+- Layer `request_id_middleware` outside `apply_public_base_path`, resolve the full public request path via `OriginalUri`, include a sanitized `user_agent` field on `4xx` (`INFO`) and `5xx` (`WARN`) HTTP access logs, and demote expected dynamic OpenAPI `multipart/form-data` operation skips from `WARN` to `DEBUG`.
+
+### Other
+- No API, tool-surface, dependency, or configuration changes. `rmcp` remains `3.13.0`, MSRV remains `1.99`, and `intervals_icu_client` remains `2.20.0`.
+
 ## [5.1.0] - 2026-12-14
 
 ### Added

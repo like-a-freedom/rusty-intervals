@@ -30,7 +30,20 @@ impl RecoveryAssessmentEngine {
 
         let fetched_data = fetch_recovery_data(client, request)
             .await
-            .map_err(|e| IntervalsError::Api(ApiError::new(500, e.to_string(), "")))?;
+            .map_err(|e| match e {
+                crate::engines::fetch_error::FetchError::RateLimited(msg) => {
+                    IntervalsError::from_status(429, msg)
+                }
+                crate::engines::fetch_error::FetchError::InvalidDateRange(msg) => {
+                    IntervalsError::Validation(
+                        intervals_icu_client::ValidationError::InvalidFormat {
+                            field: "period_days".to_string(),
+                            value: msg,
+                        },
+                    )
+                }
+                other => IntervalsError::Api(ApiError::new(500, other.to_string(), "")),
+            })?;
 
         let mut coach_context = self.metrics_builder.build_all(
             fetched_data.fitness.as_ref(),
@@ -122,5 +135,45 @@ mod tests {
         let result = engine.build_report(&mock_client, &request).await;
 
         assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn engine_preserves_429_rate_limited_status_from_upstream() {
+        use intervals_icu_client::UpstreamRateLimitConfig;
+        use intervals_icu_client::http_client::{IntervalsTransport, ReqwestIntervalsClient};
+        use secrecy::SecretString;
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(429).set_body_string("too many requests"))
+            .mount(&server)
+            .await;
+
+        let transport =
+            IntervalsTransport::with_rate_limit(UpstreamRateLimitConfig::disabled()).unwrap();
+        let client = ReqwestIntervalsClient::with_transport(
+            &server.uri(),
+            "ath",
+            SecretString::new("key".into()),
+            &transport,
+        );
+
+        let builder = Arc::new(FakeMetricsBuilder);
+        let engine = RecoveryAssessmentEngine::new(builder);
+        let request = RecoveryFetchRequest {
+            period_days: 7,
+            include_wellness: true,
+        };
+
+        let err = engine
+            .build_report(&client, &request)
+            .await
+            .expect_err("429 upstream failure should surface as error");
+        assert!(
+            err.is_rate_limited(),
+            "expected status 429 rate-limited error instead of 500 wrapper, got: {err}"
+        );
     }
 }

@@ -609,3 +609,90 @@ async fn send_activity_message_posts_trimmed_content_and_validates_inputs() {
         intervals_icu_client::IntervalsError::Validation(_)
     );
 }
+
+#[tokio::test]
+async fn get_retries_on_429_with_shared_cooldown_while_post_does_not_retry() {
+    use intervals_icu_client::UpstreamRateLimitConfig;
+    use intervals_icu_client::http_client::IntervalsTransport;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    let server = wiremock::MockServer::start().await;
+    let get_hits = Arc::new(AtomicUsize::new(0));
+    let get_hits_clone = get_hits.clone();
+
+    Mock::given(method("GET"))
+        .and(path("/api/v1/activity/i42"))
+        .respond_with(move |_req: &wiremock::Request| {
+            let n = get_hits_clone.fetch_add(1, Ordering::SeqCst);
+            if n == 0 {
+                ResponseTemplate::new(429)
+                    .insert_header("Retry-After", "0.05")
+                    .set_body_string("slow down")
+            } else {
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"id": "i42"}))
+            }
+        })
+        .mount(&server)
+        .await;
+
+    let post_hits = Arc::new(AtomicUsize::new(0));
+    let post_hits_clone = post_hits.clone();
+    Mock::given(method("POST"))
+        .and(path("/api/v1/activity/i42/messages"))
+        .respond_with(move |_req: &wiremock::Request| {
+            post_hits_clone.fetch_add(1, Ordering::SeqCst);
+            ResponseTemplate::new(429).set_body_string("write rate limited")
+        })
+        .mount(&server)
+        .await;
+
+    let transport = IntervalsTransport::with_rate_limit(UpstreamRateLimitConfig {
+        enabled: true,
+        max_concurrent: 2,
+        min_interval: Duration::from_millis(10),
+        max_retries_on_429: 2,
+        base_retry_delay: Duration::from_millis(20),
+        max_retry_wait: Duration::from_millis(100),
+    })
+    .expect("create paced transport");
+
+    let client = ReqwestIntervalsClient::with_transport(
+        &server.uri(),
+        "i12345",
+        SecretString::new("test-key".into()),
+        &transport,
+    );
+
+    // Parallel GETs: one triggers 429 + Retry-After, retries and all succeed.
+    let (r1, r2, r3) = tokio::join!(
+        client.get_activity_details("i42"),
+        client.get_activity_details("i42"),
+        client.get_activity_details("i42"),
+    );
+    assert_eq!(
+        r1.expect("r1").get("id").and_then(|v| v.as_str()),
+        Some("i42")
+    );
+    assert_eq!(
+        r2.expect("r2").get("id").and_then(|v| v.as_str()),
+        Some("i42")
+    );
+    assert_eq!(
+        r3.expect("r3").get("id").and_then(|v| v.as_str()),
+        Some("i42")
+    );
+    assert_eq!(get_hits.load(Ordering::SeqCst), 4);
+
+    // Mutating POST on 429 must fail immediately without auto-retrying.
+    let post_err = client
+        .send_activity_message("i42", "hello")
+        .await
+        .expect_err("POST 429 must not auto-retry");
+    assert!(
+        post_err.is_rate_limited(),
+        "expected 429 error, got {post_err}"
+    );
+    assert_eq!(post_hits.load(Ordering::SeqCst), 1);
+}

@@ -45,6 +45,10 @@ async fn shutdown_signal(
 
 /// Default JWT lifetime: 90 days in seconds.
 const DEFAULT_JWT_TTL_SECONDS: u64 = 7_776_000;
+/// Default MCP `/mcp` rate limit in requests per second.
+const DEFAULT_MCP_RATE_PER_SECOND: u64 = 5;
+/// Default MCP `/mcp` token bucket burst capacity.
+const DEFAULT_MCP_BURST_SIZE: u32 = 30;
 /// Default request-handling timeout before answering 408.
 const DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 30;
 /// Default idle-connection timeout (also the TCP keepalive idle probe).
@@ -252,32 +256,22 @@ fn build_app_with_shutdown(
         mcp_rmcp_config,
     );
 
-    let mcp_config = tower_governor::governor::GovernorConfigBuilder::default()
-        .per_second(config.mcp_rate_per_second)
-        .burst_size(config.mcp_burst_size)
-        .key_extractor(AthleteKeyExtractor)
-        .finish()
-        .unwrap();
-    let mcp_governor = tower_governor::GovernorLayer::new(mcp_config).error_handler(|err| {
-        if let tower_governor::errors::GovernorError::TooManyRequests { wait_time, .. } = &err {
-            metrics::record_rate_limited("mcp");
-            tracing::warn!(wait_time, "MCP rate limit exceeded");
-        }
-        err.into_response().map(axum::body::Body::from)
-    });
-    let mcp_route = axum::Router::new()
-        .nest_service("/mcp", mcp_service)
-        .layer(axum::Extension(auth::HttpBaseUrl(config.base_url.clone())))
-        .layer(mcp_governor)
-        .layer(axum::middleware::from_fn_with_state(
-            app_state.clone(),
-            auth::auth_middleware,
-        ))
-        .layer(axum::extract::DefaultBodyLimit::max(max_body_size))
-        .layer(tower_http::timeout::TimeoutLayer::with_status_code(
-            axum::http::StatusCode::REQUEST_TIMEOUT,
-            request_timeout,
-        ));
+    let mcp_route = apply_mcp_governor_layer(
+        axum::Router::new()
+            .nest_service("/mcp", mcp_service)
+            .layer(axum::Extension(auth::HttpBaseUrl(config.base_url.clone()))),
+        config.mcp_rate_per_second,
+        config.mcp_burst_size,
+    )
+    .layer(axum::middleware::from_fn_with_state(
+        app_state.clone(),
+        auth::auth_middleware,
+    ))
+    .layer(axum::extract::DefaultBodyLimit::max(max_body_size))
+    .layer(tower_http::timeout::TimeoutLayer::with_status_code(
+        axum::http::StatusCode::REQUEST_TIMEOUT,
+        request_timeout,
+    ));
 
     let health_route = axum::Router::new().route("/health", axum::routing::get(|| async { "ok" }));
 
@@ -480,8 +474,40 @@ impl tower_governor::key_extractor::KeyExtractor for AthleteKeyExtractor {
     }
 }
 
+/// Convert a requests-per-second target into `tower_governor`'s nanosecond
+/// replenishment interval (how often 1 token is added to the bucket).
+fn replenishment_interval_ns(requests_per_second: u64) -> u64 {
+    (1_000_000_000 / requests_per_second.max(1)).max(1)
+}
+
+/// Apply the per-athlete `/mcp` governor layer where `requests_per_second`
+/// truly means requests per second (not seconds per token).
+fn apply_mcp_governor_layer<S>(
+    router: axum::Router<S>,
+    requests_per_second: u64,
+    burst_size: u32,
+) -> axum::Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+{
+    let mcp_config = tower_governor::governor::GovernorConfigBuilder::default()
+        .per_nanosecond(replenishment_interval_ns(requests_per_second))
+        .burst_size(burst_size.max(1))
+        .key_extractor(AthleteKeyExtractor)
+        .finish()
+        .unwrap();
+    let mcp_governor = tower_governor::GovernorLayer::new(mcp_config).error_handler(|err| {
+        if let tower_governor::errors::GovernorError::TooManyRequests { wait_time, .. } = &err {
+            metrics::record_rate_limited("mcp");
+            tracing::warn!(wait_time, "MCP rate limit exceeded");
+        }
+        err.into_response().map(axum::body::Body::from)
+    });
+    router.layer(mcp_governor)
+}
+
 /// Parse rate limit config from optional string values.
-/// Returns `(per_second, burst_size)` with defaults of 5 and 15.
+/// Returns `(per_second, burst_size)` with defaults of 5 req/s and burst 30.
 fn parse_rate_limit_values(per_second: Option<&str>, burst_size: Option<&str>) -> (u64, u32) {
     let rate = match per_second
         .and_then(|s| s.parse::<u64>().ok())
@@ -492,10 +518,10 @@ fn parse_rate_limit_values(per_second: Option<&str>, burst_size: Option<&str>) -
             if per_second.is_some() {
                 tracing::warn!(
                     value = ?per_second,
-                    "MCP_RATE_LIMIT_PER_SECOND is invalid or zero, using default 5"
+                    "MCP_RATE_LIMIT_PER_SECOND is invalid or zero, using default {DEFAULT_MCP_RATE_PER_SECOND}"
                 );
             }
-            5
+            DEFAULT_MCP_RATE_PER_SECOND
         }
     };
     let burst = match burst_size
@@ -507,10 +533,10 @@ fn parse_rate_limit_values(per_second: Option<&str>, burst_size: Option<&str>) -
             if burst_size.is_some() {
                 tracing::warn!(
                     value = ?burst_size,
-                    "MCP_RATE_LIMIT_BURST is invalid or zero, using default 15"
+                    "MCP_RATE_LIMIT_BURST is invalid or zero, using default {DEFAULT_MCP_BURST_SIZE}"
                 );
             }
-            15
+            DEFAULT_MCP_BURST_SIZE
         }
     };
     (rate, burst)
@@ -618,7 +644,7 @@ mod tests {
     fn parse_rate_limit_both_none_returns_defaults() {
         let (rate, burst) = parse_rate_limit_values(None, None);
         assert_eq!(rate, 5);
-        assert_eq!(burst, 15);
+        assert_eq!(burst, 30);
     }
 
     #[test]
@@ -637,7 +663,7 @@ mod tests {
     #[test]
     fn parse_rate_limit_invalid_burst_returns_default() {
         let (_, burst) = parse_rate_limit_values(Some("10"), Some("also-not"));
-        assert_eq!(burst, 15);
+        assert_eq!(burst, 30);
     }
 
     #[test]
@@ -649,14 +675,75 @@ mod tests {
     #[test]
     fn parse_rate_limit_zero_burst_returns_default() {
         let (_, burst) = parse_rate_limit_values(Some("10"), Some("0"));
-        assert_eq!(burst, 15);
+        assert_eq!(burst, 30);
     }
 
     #[test]
     fn parse_rate_limit_mixed_valid_invalid() {
         let (rate, burst) = parse_rate_limit_values(Some("8"), None);
         assert_eq!(rate, 8);
-        assert_eq!(burst, 15);
+        assert_eq!(burst, 30);
+    }
+
+    #[test]
+    fn replenishment_interval_ns_converts_requests_per_second_accurately() {
+        assert_eq!(replenishment_interval_ns(5), 200_000_000);
+        assert_eq!(replenishment_interval_ns(10), 100_000_000);
+        assert_eq!(replenishment_interval_ns(1), 1_000_000_000);
+        assert_eq!(replenishment_interval_ns(0), 1_000_000_000);
+    }
+
+    #[tokio::test]
+    async fn mcp_governor_allows_default_burst_and_replenishes_at_req_per_sec() {
+        let app = apply_mcp_governor_layer(
+            axum::Router::new().route("/mcp", axum::routing::post(|| async { "ok" })),
+            5,
+            30,
+        )
+        .layer(axum::middleware::from_fn(
+            |mut req: axum::extract::Request, next: axum::middleware::Next| async move {
+                req.extensions_mut().insert(auth::DecryptedCredentials {
+                    athlete_id: "i426992".to_string(),
+                    api_key: secrecy::SecretString::new("test-key".into()),
+                });
+                next.run(req).await
+            },
+        ));
+
+        let listener = tokio::net::TcpListener::bind(std::net::SocketAddr::from((
+            std::net::Ipv4Addr::LOCALHOST,
+            0,
+        )))
+        .await
+        .unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let client = reqwest::Client::new();
+        let url = format!("http://{addr}/mcp");
+
+        // All 30 burst requests succeed without hitting 429.
+        for i in 0..30 {
+            let resp = client.post(&url).send().await.unwrap();
+            assert_eq!(
+                resp.status().as_u16(),
+                200,
+                "request {i} should fit in default burst=30"
+            );
+        }
+
+        // The 31st immediate request hits 429 and includes retry-after.
+        let limited = client.post(&url).send().await.unwrap();
+        assert_eq!(limited.status().as_u16(), 429);
+        assert!(limited.headers().contains_key("retry-after"));
+
+        // After 250ms (5 req/s => 1 token every 200ms), another request succeeds.
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        let replenished = client.post(&url).send().await.unwrap();
+        assert_eq!(replenished.status().as_u16(), 200);
+
+        server.abort();
     }
 
     // ── TCP keepalive tests ────────────────────────────────────────────
@@ -763,7 +850,7 @@ mod tests {
         assert_eq!(config.request_timeout, std::time::Duration::from_secs(30));
         assert_eq!(config.idle_timeout, std::time::Duration::from_mins(1));
         assert_eq!(config.mcp_rate_per_second, 5);
-        assert_eq!(config.mcp_burst_size, 15);
+        assert_eq!(config.mcp_burst_size, 30);
         assert_eq!(config.base_url, "https://intervals.icu");
         assert!(config.cookie_secure);
         assert_eq!(config.base_path, "");
@@ -838,7 +925,7 @@ mod tests {
         assert_eq!(config.jwt_ttl_seconds, 7_776_000);
         assert_eq!(config.request_timeout, std::time::Duration::from_secs(30));
         assert_eq!(config.mcp_rate_per_second, 5);
-        assert_eq!(config.mcp_burst_size, 15);
+        assert_eq!(config.mcp_burst_size, 30);
         assert!(!config.cookie_secure);
     }
 

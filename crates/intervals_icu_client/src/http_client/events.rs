@@ -38,22 +38,22 @@ impl ReqwestIntervalsClient {
                 })
             })?;
 
-        let resp = self
-            .execute_raw(self.request(reqwest::Method::POST, &url).json(&ev))
+        let (resp, method) = self
+            .execute_raw_with_method(self.request(reqwest::Method::POST, &url).json(&ev))
             .await?;
         if !resp.status().is_success() {
-            return Err(self.error_from_response(resp).await);
+            return Err(self.error_from_response_with_method(resp, &method).await);
         }
         Ok(resp.json().await?)
     }
 
     pub(crate) async fn fetch_event(&self, event_id: &str) -> Result<crate::Event> {
         let url = self.api_url(&["athlete", &self.athlete_id, "events", event_id]);
-        let resp = self
-            .execute_raw(self.request(reqwest::Method::GET, &url))
+        let (resp, method) = self
+            .execute_raw_with_method(self.request(reqwest::Method::GET, &url))
             .await?;
         if !resp.status().is_success() {
-            return Err(self.error_from_response(resp).await);
+            return Err(self.error_from_response_with_method(resp, &method).await);
         }
         let text = resp.text().await?;
         serde_json::from_str::<crate::Event>(&text).map_err(|e| {

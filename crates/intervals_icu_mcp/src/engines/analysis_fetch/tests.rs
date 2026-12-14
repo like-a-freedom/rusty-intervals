@@ -1068,3 +1068,87 @@ fn parse_event_date_without_time() {
 fn parse_event_date_invalid() {
     assert!(parse_event_date("not-a-date").is_none());
 }
+
+#[tokio::test]
+async fn fetch_period_data_short_circuits_activity_details_after_429() {
+    use intervals_icu_client::UpstreamRateLimitConfig;
+    use intervals_icu_client::http_client::{IntervalsTransport, ReqwestIntervalsClient};
+    use secrecy::SecretString;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use wiremock::matchers::{method, path, path_regex};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let today = chrono::Utc::now().date_naive();
+    let activity_day_str = (today - Duration::days(1)).to_string();
+    let server = MockServer::start().await;
+
+    let activities = serde_json::json!([
+        {"id": "a1", "name": "Run 1", "start_date_local": activity_day_str},
+        {"id": "a2", "name": "Run 2", "start_date_local": activity_day_str},
+        {"id": "a3", "name": "Run 3", "start_date_local": activity_day_str},
+        {"id": "a4", "name": "Run 4", "start_date_local": activity_day_str}
+    ]);
+    Mock::given(method("GET"))
+        .and(path("/api/v1/athlete/ath/activities"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(activities))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/athlete/ath/events"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
+        .mount(&server)
+        .await;
+
+    let detail_hits = Arc::new(AtomicUsize::new(0));
+    let detail_hits_clone = detail_hits.clone();
+    Mock::given(method("GET"))
+        .and(path_regex(r"^/api/v1/activity/a\d+$"))
+        .respond_with(move |req: &wiremock::Request| {
+            let n = detail_hits_clone.fetch_add(1, Ordering::SeqCst);
+            if n == 0 {
+                let id = req.url.path().rsplit('/').next().unwrap_or("a1");
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"id": id}))
+            } else {
+                ResponseTemplate::new(429).set_body_string("rate limited")
+            }
+        })
+        .mount(&server)
+        .await;
+
+    let transport =
+        IntervalsTransport::with_rate_limit(UpstreamRateLimitConfig::disabled()).unwrap();
+    let client = ReqwestIntervalsClient::with_transport(
+        &server.uri(),
+        "ath",
+        SecretString::new("key".into()),
+        &transport,
+    );
+
+    let request = PeriodFetchRequest {
+        window: AnalysisWindow::new(today - Duration::days(2), today - Duration::days(1)),
+        include_activity_details: true,
+        include_comparison_window: false,
+        include_endurance_evidence: false,
+        include_power_curves: false,
+    };
+
+    let fetched = fetch_period_data(&client as &dyn IntervalsClient, &request)
+        .await
+        .expect("period fetch degrades gracefully on detail 429");
+
+    assert_eq!(
+        detail_hits.load(Ordering::SeqCst),
+        2,
+        "must short-circuit after the first 429 instead of hitting remaining 2 activities"
+    );
+    assert_eq!(fetched.activity_details.len(), 1);
+    assert!(
+        fetched.fetch_warnings.iter().any(|w| {
+            w.contains("3 of 4 activity details unavailable")
+                && w.contains("upstream rate limiting")
+        }),
+        "expected rate-limit warning, got: {:?}",
+        fetched.fetch_warnings
+    );
+}

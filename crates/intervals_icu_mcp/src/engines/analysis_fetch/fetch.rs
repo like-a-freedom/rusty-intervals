@@ -32,7 +32,7 @@ pub async fn fetch_calendar_events_between(
         let mut historical = client
             .get_events(Some(days_back), Some(limit))
             .await
-            .map_err(|e| FetchError::ClientError(format!("Failed to fetch events: {}", e)))?;
+            .map_err(|e| FetchError::from_intervals("Failed to fetch events", &e))?;
         events.append(&mut historical);
     }
 
@@ -41,9 +41,7 @@ pub async fn fetch_calendar_events_between(
         let upcoming = client
             .get_upcoming_workouts(Some(days_ahead), Some(limit), None)
             .await
-            .map_err(|e| {
-                FetchError::ClientError(format!("Failed to fetch upcoming events: {}", e))
-            })?;
+            .map_err(|e| FetchError::from_intervals("Failed to fetch upcoming events", &e))?;
 
         let normalized_upcoming = normalize_upcoming_events_payload(upcoming);
         let mut parsed: Vec<Event> = serde_json::from_value(normalized_upcoming).map_err(|e| {
@@ -120,7 +118,7 @@ pub async fn fetch_period_data_with_context(
     let mut activities = client
         .get_recent_activities(None, Some(days_back))
         .await
-        .map_err(|error| FetchError::ClientError(format!("Failed to fetch activities: {error}")))?;
+        .map_err(|error| FetchError::from_intervals("Failed to fetch activities", &error))?;
     if ctx.is_cancelled() {
         return Err(FetchError::Cancelled(
             "period fetch cancelled after listing activities".to_string(),
@@ -151,7 +149,7 @@ pub async fn fetch_period_data_with_context(
         let mut historical = client
             .get_events(Some(days_back), Some(500))
             .await
-            .map_err(|e| FetchError::ClientError(format!("Failed to fetch events: {}", e)))?;
+            .map_err(|e| FetchError::from_intervals("Failed to fetch events", &e))?;
         calendar_events.append(&mut historical);
     }
 
@@ -174,10 +172,10 @@ pub async fn fetch_period_data_with_context(
                 fetched.fetch_warnings.push(upcoming_rate_limit_warning());
             }
             Err(e) => {
-                return Err(FetchError::ClientError(format!(
-                    "Failed to fetch upcoming events: {}",
-                    e
-                )));
+                return Err(FetchError::from_intervals(
+                    "Failed to fetch upcoming events",
+                    &e,
+                ));
             }
         }
     }
@@ -188,6 +186,7 @@ pub async fn fetch_period_data_with_context(
         let requested_detail_count = fetched.activities.len();
         let total = Some(requested_detail_count as f64);
         let mut failed_detail_count = 0usize;
+        let mut rate_limited_short_circuit = false;
         for (idx, activity) in fetched.activities.iter().enumerate() {
             if ctx.is_cancelled() {
                 return Err(FetchError::Cancelled(format!(
@@ -199,6 +198,22 @@ pub async fn fetch_period_data_with_context(
                     fetched
                         .activity_details
                         .insert(activity.id.clone(), details);
+                }
+                Err(error) if error.is_rate_limited() => {
+                    failed_detail_count += requested_detail_count - idx;
+                    rate_limited_short_circuit = true;
+                    tracing::warn!(
+                        fetched_count = idx,
+                        total_count = requested_detail_count,
+                        "short-circuiting remaining period activity detail fetches after upstream 429"
+                    );
+                    ctx.report_progress(
+                        requested_detail_count as f64,
+                        total,
+                        Some("Stopped activity detail fetch early due to upstream rate limiting"),
+                    )
+                    .await;
+                    break;
                 }
                 Err(_) => failed_detail_count += 1,
             }
@@ -214,8 +229,13 @@ pub async fn fetch_period_data_with_context(
             .await;
         }
         if failed_detail_count > 0 {
+            let reason_suffix = if rate_limited_short_circuit {
+                " (upstream rate limiting)"
+            } else {
+                ""
+            };
             fetched.fetch_warnings.push(format!(
-                "{failed_detail_count} of {requested_detail_count} activity details unavailable; period totals remain available, but HR, zones, TSS, and load-derived metrics may be partial"
+                "{failed_detail_count} of {requested_detail_count} activity details unavailable{reason_suffix}; period totals remain available, but HR, zones, TSS, and load-derived metrics may be partial"
             ));
         }
     }
@@ -339,7 +359,7 @@ pub async fn fetch_recovery_data(
             client
                 .get_wellness(Some(wellness_lookback_days))
                 .await
-                .map_err(|e| FetchError::ClientError(format!("Failed to fetch wellness: {}", e)))?,
+                .map_err(|e| FetchError::from_intervals("Failed to fetch wellness", &e))?,
         )
     } else {
         None
@@ -349,13 +369,13 @@ pub async fn fetch_recovery_data(
         client
             .get_fitness_summary()
             .await
-            .map_err(|e| FetchError::ClientError(format!("Failed to fetch fitness: {}", e)))?,
+            .map_err(|e| FetchError::from_intervals("Failed to fetch fitness", &e))?,
     );
 
     let activities = client
         .get_recent_activities(Some(20), Some(request.period_days))
         .await
-        .map_err(|e| FetchError::ClientError(format!("Failed to fetch activities: {}", e)))?;
+        .map_err(|e| FetchError::from_intervals("Failed to fetch activities", &e))?;
 
     Ok(FetchedAnalysisData {
         activities,
@@ -397,9 +417,7 @@ pub async fn fetch_single_workout_data_with_detail(
             client
                 .get_activity_details(&request.activity_id)
                 .await
-                .map_err(|e| {
-                    FetchError::ClientError(format!("Failed to fetch activity details: {}", e))
-                })?,
+                .map_err(|e| FetchError::from_intervals("Failed to fetch activity details", &e))?,
         ),
     };
 

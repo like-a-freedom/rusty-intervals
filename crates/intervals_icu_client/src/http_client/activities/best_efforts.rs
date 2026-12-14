@@ -69,8 +69,8 @@ impl ReqwestIntervalsClient {
         for params in &attempts {
             let query: Vec<(&str, &str)> =
                 params.iter().map(|(key, value)| (*key, *value)).collect();
-            let response = self
-                .execute_raw(self.request(reqwest::Method::GET, url).query(&query))
+            let (response, method) = self
+                .execute_raw_with_method(self.request(reqwest::Method::GET, url).query(&query))
                 .await?;
             if response.status().is_success() {
                 let value = response.json().await?;
@@ -81,7 +81,9 @@ impl ReqwestIntervalsClient {
                 return Ok(Some(annotate_best_efforts_payload(value, stream)));
             }
             if response.status().as_u16() != 422 {
-                return Err(self.error_from_response(response).await);
+                return Err(self
+                    .error_from_response_with_method(response, &method)
+                    .await);
             }
         }
         Ok(None)
@@ -104,8 +106,8 @@ impl ReqwestIntervalsClient {
         for params in parameter_sets.iter().chain(extended_parameter_sets.iter()) {
             let query: Vec<(&str, &str)> =
                 params.iter().map(|(key, value)| (*key, *value)).collect();
-            let response = self
-                .execute_raw(self.request(reqwest::Method::GET, url).query(&query))
+            let (response, method) = self
+                .execute_raw_with_method(self.request(reqwest::Method::GET, url).query(&query))
                 .await?;
             if response.status().is_success() {
                 let value = response.json().await?;
@@ -128,7 +130,9 @@ impl ReqwestIntervalsClient {
                 }
                 continue;
             }
-            return Err(self.error_from_response(response).await);
+            return Err(self
+                .error_from_response_with_method(response, &method)
+                .await);
         }
         Ok(None)
     }

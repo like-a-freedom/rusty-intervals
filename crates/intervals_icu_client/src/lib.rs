@@ -13,9 +13,11 @@ pub mod config;
 pub mod domains;
 pub mod error;
 pub mod http_client;
+pub mod upstream_limiter;
 pub mod utils;
 
 pub use error::{ApiError, ConfigError, IntervalsError, Result, TransportError, ValidationError};
+pub use upstream_limiter::UpstreamRateLimitConfig;
 
 /// Options for finding best efforts in an activity.
 ///

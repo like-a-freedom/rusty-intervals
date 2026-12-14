@@ -15,10 +15,26 @@ use std::fmt;
 pub enum FetchError {
     /// The requested date range is invalid.
     InvalidDateRange(String),
+    /// Upstream returned HTTP 429 rate limiting.
+    RateLimited(String),
     /// An upstream API or I/O error occurred.
     ClientError(String),
     /// Cooperative cancellation was triggered before completion.
     Cancelled(String),
+}
+
+impl FetchError {
+    /// Convert an [`intervals_icu_client::IntervalsError`] into a fetch-layer error,
+    /// preserving `429` rate-limit classification separately from generic errors.
+    #[must_use]
+    pub fn from_intervals(context: &str, err: &intervals_icu_client::IntervalsError) -> Self {
+        let message = format!("{context}: {err}");
+        if err.is_rate_limited() {
+            Self::RateLimited(message)
+        } else {
+            Self::ClientError(message)
+        }
+    }
 }
 
 impl fmt::Display for FetchError {
@@ -26,6 +42,9 @@ impl fmt::Display for FetchError {
         match self {
             Self::InvalidDateRange(msg) => {
                 write!(f, "invalid date range: {msg}")
+            }
+            Self::RateLimited(msg) => {
+                write!(f, "rate limited: {msg}")
             }
             Self::ClientError(msg) => {
                 write!(f, "client error: {msg}")

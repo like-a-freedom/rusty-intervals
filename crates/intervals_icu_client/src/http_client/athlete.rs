@@ -22,12 +22,12 @@ pub(super) struct ProfileAthlete {
 impl ReqwestIntervalsClient {
     pub(crate) async fn fetch_athlete_profile(&self) -> Result<AthleteProfile> {
         let url = self.api_url(&["athlete", &self.athlete_id, "profile"]);
-        let resp = self
-            .execute_raw(self.request(reqwest::Method::GET, &url))
+        let (resp, method) = self
+            .execute_raw_with_method(self.request(reqwest::Method::GET, &url))
             .await?;
         let status = resp.status();
         if !status.is_success() {
-            return Err(self.error_from_response(resp).await);
+            return Err(self.error_from_response_with_method(resp, &method).await);
         }
 
         let payload: ProfilePayload = resp.json().await?;

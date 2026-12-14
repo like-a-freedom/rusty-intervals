@@ -25,6 +25,15 @@ pub(crate) struct EnvVarGuard {
 
 #[cfg(test)]
 impl EnvVarGuard {
+    pub(crate) async fn acquire(keys: &'static [&'static str]) -> Self {
+        let guard = ENV_MUTEX.lock().await;
+        let saved = snapshot_env(keys);
+        Self {
+            _guard: guard,
+            saved,
+        }
+    }
+
     pub(crate) fn acquire_blocking(keys: &'static [&'static str]) -> Self {
         let guard = ENV_MUTEX.blocking_lock();
         let saved = snapshot_env(keys);

@@ -24,6 +24,7 @@ pub(crate) mod weather_routes;
 pub(crate) mod wellness;
 
 use crate::circuit_breaker::CircuitBreaker;
+use crate::upstream_limiter::{UpstreamRateLimitConfig, UpstreamRateLimiter};
 use crate::{
     ActivityMessage, AthleteProfile, BestEffortsOptions, IntervalsError, Result, TransportError,
     ValidationError,
@@ -73,11 +74,12 @@ const ERROR_BODY_MAX: usize = 256;
 pub(super) const DECODE_BODY_SNIPPET_MAX: usize = 512;
 use tokio::io::AsyncWriteExt;
 
-/// Reusable HTTP connection pool and circuit breaker, without credentials.
+/// Reusable HTTP connection pool, circuit breaker, and upstream pacer, without credentials.
 #[derive(Clone)]
 pub struct IntervalsTransport {
     client: reqwest::Client,
     circuit_breaker: Arc<CircuitBreaker>,
+    rate_limiter: Arc<UpstreamRateLimiter>,
 }
 
 impl IntervalsTransport {
@@ -88,11 +90,19 @@ impl IntervalsTransport {
             || self.circuit_breaker.state() == crate::circuit_breaker::CircuitState::Open
     }
 
-    /// Create an independent transport and circuit breaker.
+    /// Create an independent transport, circuit breaker, and default upstream rate limiter.
     ///
     /// # Errors
     /// Returns an error if the HTTP client cannot be built.
     pub fn new() -> Result<Self> {
+        Self::with_rate_limit(UpstreamRateLimitConfig::default())
+    }
+
+    /// Create an independent transport with a custom [`UpstreamRateLimitConfig`].
+    ///
+    /// # Errors
+    /// Returns an error if the HTTP client cannot be built.
+    pub fn with_rate_limit(rate_limit: UpstreamRateLimitConfig) -> Result<Self> {
         let client = reqwest::Client::builder().build().map_err(|e| {
             IntervalsError::Config(crate::ConfigError::Other(format!(
                 "failed to build HTTP client: {e}"
@@ -101,6 +111,7 @@ impl IntervalsTransport {
         Ok(Self {
             client,
             circuit_breaker: Arc::new(CircuitBreaker::default()),
+            rate_limiter: Arc::new(UpstreamRateLimiter::new(rate_limit)),
         })
     }
 }
@@ -113,6 +124,7 @@ pub struct ReqwestIntervalsClient {
     api_key: SecretString,
     client: reqwest::Client,
     circuit_breaker: Arc<CircuitBreaker>,
+    rate_limiter: Arc<UpstreamRateLimiter>,
 }
 
 impl std::fmt::Debug for ReqwestIntervalsClient {
@@ -162,6 +174,7 @@ impl ReqwestIntervalsClient {
             api_key,
             client: transport.client.clone(),
             circuit_breaker: transport.circuit_breaker.clone(),
+            rate_limiter: transport.rate_limiter.clone(),
         }
     }
 
@@ -194,20 +207,28 @@ impl ReqwestIntervalsClient {
             .basic_auth("API_KEY", Some(self.api_key.expose_secret()))
     }
 
-    /// HTTP method and path of a request builder, for diagnostics.
+    /// HTTP method, method string, and path of a request builder, for diagnostics and retry gating.
     /// `try_clone` fails only for non-cloneable (streaming) bodies, which
-    /// this client never sends
-    fn request_method_path(request: &reqwest::RequestBuilder) -> (String, String) {
+    /// this client never sends.
+    fn request_method_and_path(
+        request: &reqwest::RequestBuilder,
+    ) -> (Option<reqwest::Method>, String, String) {
         request
             .try_clone()
             .and_then(|builder| builder.build().ok())
             .map(|built| {
-                (
-                    built.method().as_str().to_string(),
-                    built.url().path().to_string(),
-                )
+                let m = built.method().clone();
+                let m_str = m.as_str().to_string();
+                let path = built.url().path().to_string();
+                (Some(m), m_str, path)
             })
-            .unwrap_or_else(|| ("unknown".to_string(), "unknown".to_string()))
+            .unwrap_or_else(|| (None, "unknown".to_string(), "unknown".to_string()))
+    }
+
+    #[cfg(test)]
+    fn request_method_path(request: &reqwest::RequestBuilder) -> (String, String) {
+        let (_, method, path) = Self::request_method_and_path(request);
+        (method, path)
     }
 
     /// Log one upstream failure event. 5xx, auth, transport, circuit-open
@@ -250,63 +271,112 @@ impl ReqwestIntervalsClient {
 
     /// Execute a request and return the raw response.
     ///
-    /// Handles circuit breaker, timing, metrics, and transport errors.
+    /// Handles per-athlete rate shaping, `429` cooldown/retry for safe reads,
+    /// circuit breaker, timing, metrics, and transport errors.
     /// The caller is responsible for interpreting the response body.
-    /// Execute a request through this client's circuit breaker and transport.
     ///
     /// # Errors
     /// Returns a transport error or an error when the circuit is open.
     pub async fn execute_raw(&self, request: reqwest::RequestBuilder) -> Result<reqwest::Response> {
-        let (method, path) = Self::request_method_path(&request);
-        let Some(permit) = self.circuit_breaker.acquire() else {
-            tracing::warn!(
-                athlete_id = %self.athlete_id,
-                %method,
-                %path,
-                error_kind = "circuit_open",
-                "upstream request rejected"
-            );
-            return Err(IntervalsError::Api(crate::error::ApiError::new(
-                503,
-                "circuit breaker open — upstream is unavailable",
-                "",
-            )));
-        };
+        self.execute_raw_with_method(request)
+            .await
+            .map(|(resp, _)| resp)
+    }
 
-        let start = std::time::Instant::now();
-        let resp = request.send().await;
-        let duration = start.elapsed().as_secs_f64();
-        let latency_ms = start.elapsed().as_millis();
+    /// Execute a request and return both the raw response and the resolved HTTP method name.
+    pub(crate) async fn execute_raw_with_method(
+        &self,
+        request: reqwest::RequestBuilder,
+    ) -> Result<(reqwest::Response, String)> {
+        let (http_method, method, path) = Self::request_method_and_path(&request);
+        let mut current = request;
+        let mut attempt = 0u32;
 
-        let resp = match resp {
-            Ok(r) => {
-                permit.complete(!r.status().is_server_error());
-                r
+        loop {
+            let Some(permit) = self.circuit_breaker.acquire() else {
+                tracing::warn!(
+                    athlete_id = %self.athlete_id,
+                    %method,
+                    %path,
+                    error_kind = "circuit_open",
+                    "upstream request rejected"
+                );
+                return Err(IntervalsError::Api(crate::error::ApiError::new(
+                    503,
+                    "circuit breaker open — upstream is unavailable",
+                    "",
+                )));
+            };
+
+            let limiter_permit = self.rate_limiter.acquire().await;
+            let retry_clone = http_method
+                .as_ref()
+                .filter(|m| self.rate_limiter.should_retry_429(m, attempt))
+                .and_then(|_| current.try_clone());
+
+            let start = std::time::Instant::now();
+            let resp = current.send().await;
+            let duration = start.elapsed().as_secs_f64();
+            let latency_ms = start.elapsed().as_millis();
+
+            let resp = match resp {
+                Ok(r) => {
+                    permit.complete(!r.status().is_server_error());
+                    r
+                }
+                Err(e) => {
+                    drop(limiter_permit);
+                    permit.complete(false);
+                    histogram!("intervals_icu_client_upstream_request_duration_seconds")
+                        .record(duration);
+                    let err = IntervalsError::Transport(e.into());
+                    Self::record_upstream_error(&err);
+                    self.log_upstream_error(&method, &path, Some(latency_ms), None, &err);
+                    return Err(err);
+                }
+            };
+
+            drop(limiter_permit);
+
+            let status = resp.status().as_u16();
+
+            histogram!("intervals_icu_client_upstream_request_duration_seconds").record(duration);
+            counter!(
+                "intervals_icu_client_upstream_requests_total",
+                "status" => status.to_string()
+            )
+            .increment(1);
+
+            if status == 429 {
+                let retry_after = resp
+                    .headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|value| value.to_str().ok());
+                let delay = self
+                    .rate_limiter
+                    .record_rate_limit(retry_after, attempt)
+                    .await;
+                if let Some(next_request) = retry_clone {
+                    tracing::debug!(
+                        athlete_id = %self.athlete_id,
+                        %method,
+                        %path,
+                        attempt = attempt + 1,
+                        delay_ms = delay.as_millis() as u64,
+                        "upstream rate-limited (429); backing off before retry"
+                    );
+                    tokio::time::sleep(delay).await;
+                    current = next_request;
+                    attempt += 1;
+                    continue;
+                }
             }
-            Err(e) => {
-                permit.complete(false);
-                histogram!("intervals_icu_client_upstream_request_duration_seconds")
-                    .record(duration);
-                let err = IntervalsError::Transport(e.into());
-                Self::record_upstream_error(&err);
-                self.log_upstream_error(&method, &path, Some(latency_ms), None, &err);
-                return Err(err);
-            }
-        };
 
-        let status = resp.status().as_u16();
-
-        histogram!("intervals_icu_client_upstream_request_duration_seconds").record(duration);
-        counter!(
-            "intervals_icu_client_upstream_requests_total",
-            "status" => status.to_string()
-        )
-        .increment(1);
-
-        // Status interpretation stays with the callers: fallback probes
-        // (e.g. best-efforts parameter retries) legitimately observe 4xx
-        // responses without treating them as failures.
-        Ok(resp)
+            // Status interpretation stays with the callers: fallback probes
+            // (e.g. best-efforts parameter retries) legitimately observe 4xx
+            // responses without treating them as failures.
+            return Ok((resp, method));
+        }
     }
 
     /// Execute a request and expect a JSON response.
@@ -314,41 +384,42 @@ impl ReqwestIntervalsClient {
         &self,
         request: reqwest::RequestBuilder,
     ) -> Result<T> {
-        let resp = self.execute_raw(request).await?;
-        self.handle_response(resp).await.inspect_err(|e| {
-            // Status failures were already recorded in error_from_response;
-            // this arm only fires for 2xx bodies that fail to decode.
-            if matches!(
-                e,
-                IntervalsError::JsonDecode(_) | IntervalsError::Decode { .. }
-            ) {
-                Self::record_upstream_error(e);
-                tracing::warn!(
-                    athlete_id = %self.athlete_id,
-                    error_kind = "decode",
-                    error = %e,
-                    "upstream response decode failed"
-                );
-            }
-        })
+        let (resp, method) = self.execute_raw_with_method(request).await?;
+        self.handle_response_with_method(resp, &method)
+            .await
+            .inspect_err(|e| {
+                // Status failures were already recorded in error_from_response_with_method;
+                // this arm only fires for 2xx bodies that fail to decode.
+                if matches!(
+                    e,
+                    IntervalsError::JsonDecode(_) | IntervalsError::Decode { .. }
+                ) {
+                    Self::record_upstream_error(e);
+                    tracing::warn!(
+                        athlete_id = %self.athlete_id,
+                        %method,
+                        error_kind = "decode",
+                        error = %e,
+                        "upstream response decode failed"
+                    );
+                }
+            })
     }
 
     /// Execute a request and expect a text response.
     async fn execute_text(&self, request: reqwest::RequestBuilder) -> Result<String> {
-        let resp = self.execute_raw(request).await?;
+        let (resp, method) = self.execute_raw_with_method(request).await?;
         if !resp.status().is_success() {
-            // Defensive: execute_raw already turned non-success into Err.
-            return Err(self.error_from_response(resp).await);
+            return Err(self.error_from_response_with_method(resp, &method).await);
         }
         Ok(resp.text().await?)
     }
 
     /// Execute a request with no expected response body.
     async fn execute_empty(&self, request: reqwest::RequestBuilder) -> Result<()> {
-        let resp = self.execute_raw(request).await?;
+        let (resp, method) = self.execute_raw_with_method(request).await?;
         if !resp.status().is_success() {
-            // Defensive: execute_raw already turned non-success into Err.
-            return Err(self.error_from_response(resp).await);
+            return Err(self.error_from_response_with_method(resp, &method).await);
         }
         Ok(())
     }
@@ -370,6 +441,7 @@ impl ReqwestIntervalsClient {
             IntervalsError::Transport(_) => "network",
             IntervalsError::Auth(_) => "auth",
             IntervalsError::NotFound(_) => "not_found",
+            IntervalsError::Api(api) if api.status == 429 => "rate_limited",
             IntervalsError::Api(api) if api.status >= 500 => "5xx",
             IntervalsError::Api(api) if api.status >= 400 => "4xx",
             _ => "other",
@@ -377,13 +449,14 @@ impl ReqwestIntervalsClient {
     }
 
     /// Handle a response, converting status codes to appropriate errors.
-    async fn handle_response<T: serde::de::DeserializeOwned>(
+    async fn handle_response_with_method<T: serde::de::DeserializeOwned>(
         &self,
         resp: reqwest::Response,
+        method: &str,
     ) -> Result<T> {
         let status = resp.status();
         if !status.is_success() {
-            return Err(self.error_from_response(resp).await);
+            return Err(self.error_from_response_with_method(resp, method).await);
         }
         Ok(resp.json::<T>().await?)
     }
@@ -392,16 +465,18 @@ impl ReqwestIntervalsClient {
     ///
     /// This is the single choke point for non-success responses (every
     /// caller funnels here), so the upstream failure metric and log event
-    /// are recorded exactly once, here. The HTTP method lies outside the
-    /// response object in reqwest; latency is captured for transport
-    /// failures in `execute_raw` instead.
-    async fn error_from_response(&self, resp: reqwest::Response) -> IntervalsError {
+    /// are recorded exactly once, here.
+    pub(crate) async fn error_from_response_with_method(
+        &self,
+        resp: reqwest::Response,
+        method: &str,
+    ) -> IntervalsError {
         let status = resp.status().as_u16();
         let path = resp.url().path().to_string();
         let body = resp.text().await.unwrap_or_default();
         let err = Self::error_from_response_parts(status, &body);
         Self::record_upstream_error(&err);
-        self.log_upstream_error("unknown", &path, None, Some(status), &err);
+        self.log_upstream_error(method, &path, None, Some(status), &err);
         err
     }
 
@@ -420,11 +495,11 @@ impl ReqwestIntervalsClient {
         url: String,
         output_path: Option<PathBuf>,
     ) -> Result<Option<String>> {
-        let resp = self
-            .execute_raw(self.request(reqwest::Method::GET, &url))
+        let (resp, method) = self
+            .execute_raw_with_method(self.request(reqwest::Method::GET, &url))
             .await?;
         if !resp.status().is_success() {
-            return Err(self.error_from_response(resp).await);
+            return Err(self.error_from_response_with_method(resp, &method).await);
         }
 
         if let Some(path) = output_path {
@@ -1293,9 +1368,10 @@ mod tests {
     }
 
     #[test]
-    fn upstream_error_type_classifies_5xx_and_4xx_api_errors() {
+    fn upstream_error_type_classifies_5xx_4xx_and_429_api_errors() {
         let server_err = IntervalsError::from_status(500, "boom");
-        let client_err = IntervalsError::from_status(429, "slow down");
+        let client_err = IntervalsError::from_status(400, "bad input");
+        let rate_limit_err = IntervalsError::from_status(429, "slow down");
 
         assert_eq!(
             ReqwestIntervalsClient::upstream_error_type(&server_err),
@@ -1304,6 +1380,10 @@ mod tests {
         assert_eq!(
             ReqwestIntervalsClient::upstream_error_type(&client_err),
             "4xx"
+        );
+        assert_eq!(
+            ReqwestIntervalsClient::upstream_error_type(&rate_limit_err),
+            "rate_limited"
         );
     }
 
@@ -1429,6 +1509,9 @@ mod tests {
         let transport = IntervalsTransport {
             client: reqwest::Client::new(),
             circuit_breaker: Arc::new(CircuitBreaker::new(1, Duration::ZERO)),
+            rate_limiter: Arc::new(super::UpstreamRateLimiter::new(
+                super::UpstreamRateLimitConfig::disabled(),
+            )),
         };
         transport.circuit_breaker.record_failure();
         let client = ReqwestIntervalsClient::with_transport(
@@ -1502,6 +1585,9 @@ mod tests {
         let transport = IntervalsTransport {
             client: reqwest::Client::new(),
             circuit_breaker: Arc::new(CircuitBreaker::new(1, Duration::from_mins(1))),
+            rate_limiter: Arc::new(super::UpstreamRateLimiter::new(
+                super::UpstreamRateLimitConfig::disabled(),
+            )),
         };
         let client = ReqwestIntervalsClient::with_transport(
             &base,
@@ -1546,6 +1632,9 @@ mod tests {
         let transport = IntervalsTransport {
             client: reqwest::Client::new(),
             circuit_breaker: Arc::new(CircuitBreaker::new(1, std::time::Duration::from_millis(10))),
+            rate_limiter: Arc::new(super::UpstreamRateLimiter::new(
+                super::UpstreamRateLimitConfig::disabled(),
+            )),
         };
         transport.circuit_breaker.record_failure();
         assert!(
@@ -1587,6 +1676,9 @@ mod tests {
             api_key: secrecy::SecretString::new("test-key".to_string().into_boxed_str()),
             client: inner,
             circuit_breaker: cb,
+            rate_limiter: Arc::new(super::UpstreamRateLimiter::new(
+                super::UpstreamRateLimitConfig::disabled(),
+            )),
         };
 
         let request = client.client.get("http://localhost/events");
@@ -1612,6 +1704,9 @@ mod tests {
             api_key: secrecy::SecretString::new("test-key".to_string().into_boxed_str()),
             client: inner,
             circuit_breaker: Arc::new(CircuitBreaker::default()),
+            rate_limiter: Arc::new(super::UpstreamRateLimiter::new(
+                super::UpstreamRateLimitConfig::disabled(),
+            )),
         };
 
         // Missing stream should fail before any HTTP request.
@@ -1665,6 +1760,9 @@ mod tests {
             api_key: secrecy::SecretString::new("test-key".to_string().into_boxed_str()),
             client: inner,
             circuit_breaker: Arc::new(CircuitBreaker::default()),
+            rate_limiter: Arc::new(super::UpstreamRateLimiter::new(
+                super::UpstreamRateLimitConfig::disabled(),
+            )),
         };
 
         // Non-numeric ID should fail during parsing before any HTTP request.

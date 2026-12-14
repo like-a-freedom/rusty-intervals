@@ -1469,6 +1469,9 @@ mod tests {
         use crate::test_support::mock::MockIntervalsClient;
         use rmcp::ServiceExt;
 
+        let _env_guard =
+            crate::test_support::EnvVarGuard::acquire(&["INTERVALS_ICU_DYNAMIC_DISPATCH_ENABLED"])
+                .await;
         let upstream =
             MockIntervalsClient::builder().with_streams(serde_json::json!({"watts": [100, 200]}));
         let handler = IntervalsMcpHandler::new(std::sync::Arc::new(upstream));
@@ -1535,6 +1538,9 @@ mod tests {
         use crate::test_support::mock::MockIntervalsClient;
         use rmcp::ServiceExt;
 
+        let _env_guard =
+            crate::test_support::EnvVarGuard::acquire(&["INTERVALS_ICU_DYNAMIC_DISPATCH_ENABLED"])
+                .await;
         let name = "Ada \"Fast\" \\ runner\n🚴";
         let upstream = MockIntervalsClient::builder()
             .with_athlete_profile(intervals_icu_client::AthleteProfile {

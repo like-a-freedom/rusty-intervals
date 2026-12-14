@@ -15,8 +15,8 @@ The binary defaults to `MCP_TRANSPORT=stdio`: rmcp uses stdin/stdout and the han
 
 ```text
 TCP listener (socket2 keepalive)
-  → optional MCP_PUBLIC_BASE_PATH mount (proxy passes path unchanged)
-    → request-ID / access-log middleware
+  → request-ID / access-log middleware (full path via OriginalUri, client IP, sanitized User-Agent on 4xx/5xx)
+    → optional MCP_PUBLIC_BASE_PATH mount (proxy passes path unchanged)
       → HTTP metrics middleware
         ├─ GET /              — redirect to the UI
         ├─ GET /health        — unauthenticated liveness
@@ -26,7 +26,7 @@ TCP listener (socket2 keepalive)
         └─ /mcp               — authenticated rmcp Streamable HTTP (see below)
 ```
 
-With a prefix, out-of-prefix 404s and the trailing-slash prefix redirect use the outer fallback, outside the application's request-ID and metrics middleware. See [ADR-0010](adr/0010-public-base-path-prefix.md) and [HTTP reliability](HTTP_RELIABILITY.md) for proxy handling.
+With a prefix, `request_id_middleware` runs outside `apply_public_base_path`, so out-of-prefix 404s and the trailing-slash prefix redirect still receive `X-Request-ID` and structured access logs, while the HTTP metrics middleware remains inside the mounted app. See [ADR-0010](adr/0010-public-base-path-prefix.md) and [HTTP reliability](HTTP_RELIABILITY.md) for proxy handling.
 
 The `Mcp-Session-Id` lifecycle (create / initialize / close) is managed by
 rmcp's StreamableHttpService with a `LoggingSessionManager` decorator
@@ -42,7 +42,7 @@ GovernorLayer           — bucket keyed by the authenticated athlete
 Extension(HttpBaseUrl)  — configured upstream base URL
 rmcp StreamableHttpService — Host + Origin checks, MAX_HTTP_BODY_SIZE POST guard, JSON-RPC (2024-11-05..=2026-07-28), json_response, cancellation-linked sessions
     ↓
-Intent router           — polymorphic OCP validation/idempotency hooks, ExecutionContext (cancellation + progress), orchestration; journal for supported writes
+Intent router           — shared handler registry reused per request with per-tenant client + RouteScope, polymorphic OCP validation/idempotency hooks, ExecutionContext (cancellation + progress), orchestration; journal for supported writes
 Internal execution      — typed Intervals.icu client and optional dynamic dispatch
 ```
 

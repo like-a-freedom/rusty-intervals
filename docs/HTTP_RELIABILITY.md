@@ -45,16 +45,16 @@ SIGTERM / Ctrl-C trigger `axum::serve` graceful shutdown and cancel rmcp's `Stre
 
 ## Request correlation
 
-The application middleware adopts a trimmed inbound `X-Request-ID` of up to 128 ASCII letters, digits, dashes, underscores, or dots. Otherwise it generates a random 32-character hex ID. It echoes the ID in the response and passes it to handlers for correlation in access, auth, and tool logs. The outer path-prefix fallback does not run this middleware.
+The outermost HTTP middleware (`request_id_middleware`, layered outside `apply_public_base_path`) adopts a trimmed inbound `X-Request-ID` of up to 128 ASCII letters, digits, dashes, underscores, or dots. Otherwise it generates a random 32-character hex ID. It echoes the ID in the response and passes it to handlers for correlation in access, auth, and tool logs, including out-of-prefix 404s and trailing-slash prefix redirects under `MCP_PUBLIC_BASE_PATH`.
 
-Access logs include `method`, `path`, `status`, `client_ip`, and `latency_ms`: `warn` for 5xx, `info` for 4xx, `debug` otherwise. Paths ending in `/health` or `/metrics` skip the access log but are still measured when they reach the application middleware.
+Access logs resolve the full public `path` (preserving any `MCP_PUBLIC_BASE_PATH` prefix via Axum's `OriginalUri`) and include `method`, `path`, `status`, `client_ip`, and `latency_ms`, plus a sanitized `user_agent` (printable ASCII, whitespace-collapsed, capped at 160 chars, `"none"` when absent) on `4xx` and `5xx` responses: `warn` for 5xx, `info` for 4xx, `debug` otherwise. Paths ending in `/health` or `/metrics` skip the access log but are still measured when they reach the metrics middleware.
 
 ## Log-level policy
 
 `warn` means an operator (or athlete) should look; `info` marks business events worth keeping forever; anything routine or per-request is `debug`/`trace`. In practice:
-- `info`: auth issuance and 4xx access logs, tool-call audit (`outcome`, `response_bytes`), session open/close with `client_name`, startup/shutdown, config summary, cache refreshes that succeed.
-- `warn`: 5xx responses, JWT refusals, upstream intervals.icu failures (`transport`, `5xx`, `429`, `auth`, `circuit_open`), tool errors and slow calls (`> 10 s`), response serialization failures, rate-limit rejections, invalid config values falling back to defaults, mutex poisoning, panics.
-- `debug`: routine per-request lines (access log on success, authenticated request), upstream 4xx/not-found, optional-data gaps (missing histograms), internal fallbacks and retries, engine fetch detail.
+- `info`: auth issuance and 4xx access logs (with `user_agent`), single tool-call audit line per invocation (`outcome`, `response_bytes`), session open/close with `client_name`, startup/shutdown, config summary, cache refreshes that succeed.
+- `warn`: 5xx responses (with `user_agent`), JWT refusals, upstream intervals.icu failures (`transport`, `5xx`, `429`, `auth`, `circuit_open`), tool errors and slow calls (`> 10 s`), response serialization failures, rate-limit rejections, invalid config values falling back to defaults, mutex poisoning, panics.
+- `debug`: routine per-request lines (access log on success, authenticated request, router start/completion), expected dynamic OpenAPI `multipart/form-data` operation skips, upstream 4xx/not-found, optional-data gaps (missing histograms), internal fallbacks and retries, engine fetch detail.
 
 ## Real client IP behind proxies
 

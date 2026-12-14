@@ -98,7 +98,8 @@ The intent layer and dynamic adapter connect via an `IntervalsClient` adapter: t
 - **Coverage** — fraction of activities in a window that expose a usable load
   value. Surfaced as `activities_with_load / activities_total`.
 - **eFTP / W' / pMax** — Intervals.icu's power-duration anchors. Surfaced via
-  `EspePowerAnchors`; never re-modelled locally.
+  `EspePowerAnchors` (never re-modelled locally) and gated off on non-power
+  running, walking, and swimming workouts unless power data is present.
 - **HRV / RHR baseline** — 60-day reference window, 7-day recent window,
   ln-transformed HRV, SWC = mean × CV × 0.5. Positions are neutral labels
   (Below / Within / Above), never medical claims.

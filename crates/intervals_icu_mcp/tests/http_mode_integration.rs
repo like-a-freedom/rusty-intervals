@@ -2392,7 +2392,7 @@ async fn modern_http_serves_skills_with_complete_verifiable_manifests() {
     let skills = listed["result"]["skills"]
         .as_array()
         .expect("skills catalog");
-    assert_eq!(skills.len(), 10);
+    assert_eq!(skills.len(), 11);
     let resources = rpc("resources/list", serde_json::json!({})).await;
     for skill in skills {
         let uri = skill["uri"].as_str().unwrap();

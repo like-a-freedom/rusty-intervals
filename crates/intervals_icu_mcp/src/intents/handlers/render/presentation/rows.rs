@@ -185,12 +185,11 @@ pub fn build_detailed_workout_rows(workout_detail: Option<&Value>) -> Vec<Vec<St
 const MAX_WORKOUT_DESCRIPTION_CHARS: usize = 500;
 
 pub fn build_workout_notes_block(workout_detail: Option<&Value>) -> Option<ContentBlock> {
-    let description = workout_detail?
+    let raw_description = workout_detail?
         .as_object()?
         .get("description")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())?;
+        .and_then(Value::as_str)?;
+    let description = crate::domains::lactate::strip_lactate_block(raw_description)?;
 
     let truncated = if description.chars().count() > MAX_WORKOUT_DESCRIPTION_CHARS {
         let prefix: String = description
@@ -199,7 +198,7 @@ pub fn build_workout_notes_block(workout_detail: Option<&Value>) -> Option<Conte
             .collect();
         format!("{prefix}...")
     } else {
-        description.to_string()
+        description
     };
 
     Some(ContentBlock::markdown(format!(

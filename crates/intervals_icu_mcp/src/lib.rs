@@ -31,9 +31,9 @@ use secrecy::SecretString;
 use crate::auth::{DecryptedCredentials, HttpBaseUrl};
 
 use crate::intents::handlers::{
-    AnalyzeRaceHandler, AnalyzeTrainingHandler, AssessRecoveryHandler, ComparePeriodsHandler,
-    ManageGearHandler, ManageProfileHandler, ModifyTrainingHandler, PlanTrainingHandler,
-    TrackProgressHandler,
+    AnalyzeRaceHandler, AnalyzeTrainingHandler, AnnotateActivityHandler, AssessRecoveryHandler,
+    ComparePeriodsHandler, ManageGearHandler, ManageProfileHandler, ModifyTrainingHandler,
+    PlanTrainingHandler, TrackProgressHandler,
 };
 use crate::intents::journal::OperationJournal;
 use crate::intents::{
@@ -83,6 +83,7 @@ fn all_intent_handlers() -> Vec<Box<dyn intents::IntentHandler>> {
         Box::new(ManageGearHandler::new()) as Box<dyn intents::IntentHandler>,
         Box::new(AnalyzeRaceHandler::new()) as Box<dyn intents::IntentHandler>,
         Box::new(TrackProgressHandler::new()) as Box<dyn intents::IntentHandler>,
+        Box::new(AnnotateActivityHandler::new()) as Box<dyn intents::IntentHandler>,
     ]
 }
 
@@ -1503,7 +1504,7 @@ mod tests {
                 .iter()
                 .filter(|r| r.uri.starts_with("skill://"))
                 .count(),
-            10
+            11
         );
         let templates = client.list_resource_templates(None).await.unwrap();
         let uris: Vec<_> = templates
@@ -1914,9 +1915,9 @@ mod tests {
     // ── all_intent_handlers tests ──────────────────────────────────────
 
     #[test]
-    fn all_intent_handlers_returns_nine_handlers() {
+    fn all_intent_handlers_returns_ten_handlers() {
         let handlers = super::all_intent_handlers();
-        assert_eq!(handlers.len(), 9);
+        assert_eq!(handlers.len(), 10);
     }
 
     #[test]
@@ -1954,12 +1955,12 @@ mod tests {
         unsafe {
             std::env::remove_var("MCP_READ_ONLY_QUERY_ENABLED");
         }
-        assert_eq!(handler.tool_count(), 11);
+        assert_eq!(handler.tool_count(), 12);
 
         unsafe {
             std::env::set_var("MCP_READ_ONLY_QUERY_ENABLED", "false");
         }
-        assert_eq!(handler.tool_count(), 9);
+        assert_eq!(handler.tool_count(), 10);
     }
 
     #[test]

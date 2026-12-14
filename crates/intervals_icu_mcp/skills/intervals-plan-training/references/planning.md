@@ -1,6 +1,6 @@
 # Safe block creation
 
-Review the requested period with `analyze_training`; include assigned-plan context when relevant. Check existing sessions and the athlete's constraints. Use current `assess_recovery` only if today's state matters.
+Review the requested period with `analyze_training`; include assigned-plan context when relevant. Check existing sessions, any recorded blood lactate readings from recent threshold or step sessions, and the athlete's constraints. Use current `assess_recovery` only if today's state matters.
 
 Present the intended block when calendar creation is not yet authorized. `plan_training` does not support `dry_run: true`; do not call it to obtain a proposal.
 

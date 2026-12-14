@@ -852,6 +852,7 @@ async fn e2e_stdio_lists_tools_and_calls_profile() {
         "manage_gear",
         "analyze_race",
         "track_progress",
+        "annotate_activity",
         "discover_raw_data",
         "query_raw_data",
     ];
@@ -1016,7 +1017,7 @@ async fn e2e_stdio_respects_read_only_query_disabled_flag() {
     let tools = service.list_tools(Default::default()).await.unwrap();
     let names: std::collections::BTreeSet<String> =
         tools.tools.iter().map(|t| t.name.to_string()).collect();
-    assert_eq!(names.len(), 9);
+    assert_eq!(names.len(), 10);
     assert!(!names.contains("discover_raw_data"));
     assert!(!names.contains("query_raw_data"));
 
@@ -1218,6 +1219,7 @@ async fn stdio_discovers_activity_streams_as_templates() {
             "skill://intervals-track-progress/SKILL.md",
             "skill://intervals-plan-training/SKILL.md",
             "skill://intervals-modify-training/SKILL.md",
+            "skill://intervals-annotate-activity/SKILL.md",
             "skill://intervals-manage-profile/SKILL.md",
             "skill://intervals-manage-gear/SKILL.md",
             "skill://intervals-raw-data/SKILL.md",
@@ -3070,7 +3072,7 @@ async fn stdio_serves_skills_and_legacy_resource_fallback_without_athlete_fetche
             .iter()
             .filter(|r| r.uri.starts_with("skill://"))
             .collect();
-        assert_eq!(entries.len(), 10);
+        assert_eq!(entries.len(), 11);
         let listed = service.list_skills(None).await.unwrap();
         for entry in entries {
             let read = service
@@ -3106,4 +3108,183 @@ async fn stdio_serves_skills_and_legacy_resource_fallback_without_athlete_fetche
             .iter()
             .any(|r| r.url.path().contains("/athlete/"))
     );
+}
+
+#[tokio::test]
+async fn stdio_annotates_suunto_activity_with_lactate_and_reads_back_in_analyze_training() {
+    use std::sync::{Arc, Mutex};
+
+    let state = tempfile::tempdir().unwrap();
+    let db = state.path().join("state.sqlite3");
+    let upstream = MockServer::start().await;
+
+    let stored_description: Arc<Mutex<String>> =
+        Arc::new(Mutex::new("Suunto track session.".to_string()));
+
+    Mock::given(method("GET"))
+        .and(path("/api/v1/athlete/ath123/activities/i7001"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+            {
+                "id": "i7001",
+                "name": "Threshold 2x8min",
+                "start_date_local": "2026-12-07T08:40:00",
+                "moving_time": 3300,
+                "elapsed_time": 3300,
+                "distance": 12000.0,
+                "icu_training_load": 78
+            }
+        ])))
+        .mount(&upstream)
+        .await;
+
+    let detail_desc = stored_description.clone();
+    Mock::given(method("GET"))
+        .and(path("/api/v1/activity/i7001"))
+        .respond_with(move |_req: &wiremock::Request| {
+            let desc = detail_desc.lock().unwrap().clone();
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "id": "i7001",
+                "name": "Threshold 2x8min",
+                "start_date_local": "2026-12-07T08:40:00",
+                "moving_time": 3300,
+                "elapsed_time": 3300,
+                "distance": 12000.0,
+                "icu_training_load": 78,
+                "type": "Run",
+                "source": "SUUNTO",
+                "description": desc
+            }))
+        })
+        .mount(&upstream)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/api/v1/activity/i7001/intervals"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "icu_intervals": [
+                { "type": "RECOVERY", "start_time": 0, "end_time": 900, "label": "Warmup", "average_heartrate": 134.0, "average_speed": 3.1 },
+                { "type": "WORK", "start_time": 900, "end_time": 1350, "label": "Rep 1", "average_heartrate": 171.0, "average_speed": 4.1667 }
+            ]
+        })))
+        .mount(&upstream)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/api/v1/activity/i7001/streams"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
+        .mount(&upstream)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/api/v1/activity/i7001/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
+        .mount(&upstream)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/api/v1/athlete/ath123/fitness-model-events"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
+        .mount(&upstream)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/api/v1/athlete/ath123/wellness"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
+        .mount(&upstream)
+        .await;
+
+    let put_desc = stored_description.clone();
+    Mock::given(method("PUT"))
+        .and(path("/api/v1/activity/i7001"))
+        .respond_with(move |req: &wiremock::Request| {
+            let body: serde_json::Value = req.body_json().unwrap();
+            if let Some(desc) = body.get("description").and_then(serde_json::Value::as_str) {
+                *put_desc.lock().unwrap() = desc.to_string();
+            }
+            ResponseTemplate::new(200).set_body_json(body)
+        })
+        .expect(1)
+        .mount(&upstream)
+        .await;
+
+    let cmd = stdio_command(&db, &upstream.uri(), "ath123");
+    let transport = TokioChildProcess::new(cmd).unwrap();
+    let service = ().serve(transport).await.unwrap();
+
+    // 1. Preview first (dry_run = true): no PUT sent
+    let preview = service
+        .call_tool(
+            CallToolRequestParams::new("annotate_activity").with_arguments(
+                serde_json::json!({
+                    "activity_id": "i7001",
+                    "device": "EN31025110264",
+                    "lactate_samples": [
+                        { "mmol_l": 7.5, "timestamp": "12/07/2026 09:03" },
+                        { "mmol_l": 2.5, "timestamp": "12/07/2026 09:43", "note": "clearance" }
+                    ],
+                    "dry_run": true,
+                    "idempotency_token": "e2e-lac-preview"
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            ),
+        )
+        .await
+        .unwrap();
+    let preview_text = format!("{preview:?}");
+    assert!(preview_text.contains("Activity Annotation Preview (dry_run)"));
+    assert!(preview_text.contains("7.5 mmol/L"));
+
+    // 2. Apply (dry_run = false): writes description once via PUT
+    let applied = service
+        .call_tool(
+            CallToolRequestParams::new("annotate_activity").with_arguments(
+                serde_json::json!({
+                    "activity_id": "i7001",
+                    "device": "EN31025110264",
+                    "lactate_samples": [
+                        { "mmol_l": 7.5, "timestamp": "12/07/2026 09:03" },
+                        { "mmol_l": 2.5, "timestamp": "12/07/2026 09:43", "note": "clearance" }
+                    ],
+                    "dry_run": false,
+                    "idempotency_token": "e2e-lac-apply"
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            ),
+        )
+        .await
+        .unwrap();
+    let applied_text = format!("{applied:?}");
+    assert!(applied_text.contains("Activity Annotated"));
+
+    let persisted = stored_description.lock().unwrap().clone();
+    assert!(persisted.starts_with("Suunto track session."));
+    assert!(persisted.contains("[Blood Lactate]"));
+    assert!(persisted.contains("7.5 mmol/L"));
+
+    // 3. Read back through analyze_training (summary mode)
+    let analyzed = service
+        .call_tool(
+            CallToolRequestParams::new("analyze_training").with_arguments(
+                serde_json::json!({
+                    "target_type": "single",
+                    "activity_id": "i7001",
+                    "analysis_type": "summary"
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            ),
+        )
+        .await
+        .unwrap();
+    let analyzed_text = format!("{analyzed:?}");
+    assert!(analyzed_text.contains("Blood Lactate (2 sample(s), 2.5–7.5 mmol/L"));
+    assert!(analyzed_text.contains("EN31025110264"));
+    assert!(analyzed_text.contains("clearance"));
+
+    service.cancel().await.unwrap();
 }

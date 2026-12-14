@@ -1,5 +1,6 @@
 mod analyze_race;
 mod analyze_training;
+mod annotate_activity;
 mod assess_recovery;
 mod compare_periods;
 mod manage_gear;
@@ -11,6 +12,7 @@ mod track_progress;
 
 pub use analyze_race::AnalyzeRaceHandler;
 pub use analyze_training::AnalyzeTrainingHandler;
+pub use annotate_activity::AnnotateActivityHandler;
 pub use assess_recovery::AssessRecoveryHandler;
 pub use compare_periods::ComparePeriodsHandler;
 pub use manage_gear::ManageGearHandler;

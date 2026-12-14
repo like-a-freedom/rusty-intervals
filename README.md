@@ -59,7 +59,7 @@ In other words: **dynamic under the hood, curated at the boundary**.
 
 ### 1. Intent-driven public interface
 
-The LLM sees **9 high-level intents** such as `analyze_training` or `modify_training`, plus two strictly read-only fallback tools (`discover_raw_data` and `query_raw_data`), rather than dozens of endpoint-shaped tools.
+The LLM sees **10 high-level intents** such as `analyze_training`, `modify_training`, or `annotate_activity`, plus two strictly read-only fallback tools (`discover_raw_data` and `query_raw_data`), rather than dozens of endpoint-shaped tools.
 
 ### 2. Dynamic OpenAPI runtime retained internally
 
@@ -163,7 +163,8 @@ The public MCP contract is intentionally small and stable.
 |---|---|---|---:|---|
 | `plan_training` | Create training plans across any horizon | ✅ | “Build me a 12-week 50K plan” |
 | `analyze_training` | Analyze a single workout or a training period | ❌ | “Analyze yesterday’s workout” |
-| `modify_training` | Move, edit, create, or delete workouts and events | ✅ | “Move Saturday’s workout to Sunday” |
+| `modify_training` | Move, edit, create, or delete planned calendar workouts and events | ✅ | “Move Saturday’s workout to Sunday” |
+| `annotate_activity` | Attach aligned blood lactate measurements (mmol/L), notes, or custom fields to completed activities | ✅ | “Log these blood lactate CSV readings on Tuesday’s threshold run” |
 | `compare_periods` | Compare two blocks of training | ❌ | “Compare this month vs last month” |
 | `assess_recovery` | Assess readiness, recovery, and red flags | ❌ | “Am I ready for intensity tomorrow?” |
 | `manage_profile` | View or update thresholds, zones, and profile settings | ✅ | “Update my threshold values from a lab test” |
@@ -173,7 +174,7 @@ The public MCP contract is intentionally small and stable.
 
 ### Read-only dynamic query seam
 
-Enabled by default (`MCP_READ_ONLY_QUERY_ENABLED=true`; set to `false` or `0` to expose only the 9 curated intents):
+Enabled by default (`MCP_READ_ONLY_QUERY_ENABLED=true`; set to `false` or `0` to expose only the 10 curated intents):
 
 | Tool | Purpose | Mutating | Example ask |
 |---|---|---|---:|---|

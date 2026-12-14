@@ -88,6 +88,26 @@ impl ReqwestIntervalsClient {
             .await
     }
 
+    /// Append a message (comment) to a single activity.
+    pub(crate) async fn fetch_send_activity_message(
+        &self,
+        activity_id: &str,
+        content: &str,
+    ) -> Result<serde_json::Value> {
+        crate::utils::validate_single_activity_id(activity_id)?;
+        let trimmed = content.trim();
+        if trimmed.is_empty() {
+            return Err(IntervalsError::Validation(ValidationError::InvalidFormat {
+                field: "content".to_string(),
+                value: "message content must not be empty".to_string(),
+            }));
+        }
+        let url = format!("{}/api/v1/activity/{}/messages", self.base_url, activity_id);
+        let payload = serde_json::json!({ "content": trimmed });
+        self.execute_json(self.request(reqwest::Method::POST, &url).json(&payload))
+            .await
+    }
+
     /// Fetch a sampled activity stream. When `streams` is omitted, the server returns the default set.
     pub(crate) async fn fetch_activity_streams(
         &self,

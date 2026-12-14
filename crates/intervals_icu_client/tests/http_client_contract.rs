@@ -556,4 +556,56 @@ async fn live_openapi_spec_contract_smoke() {
         "get",
         "includePath",
     );
+    assert_eq!(
+        spec_operation(&spec, "/api/v1/activity/{id}/messages", "post")["operationId"],
+        "sendActivityMessage"
+    );
+}
+
+#[tokio::test]
+async fn send_activity_message_posts_trimmed_content_and_validates_inputs() {
+    let server = wiremock::MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/activity/i98765/messages"))
+        .and(wiremock::matchers::body_json(serde_json::json!({
+            "content": "[Blood Lactate]\n- 09:03: 7.5 mmol/L"
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": 42,
+            "message": { "id": 1001, "content": "[Blood Lactate]\n- 09:03: 7.5 mmol/L" }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = ReqwestIntervalsClient::new(
+        &server.uri(),
+        "i12345",
+        SecretString::new("test-key".into()),
+    )
+    .expect("create client");
+
+    let response = client
+        .send_activity_message("i98765", "  [Blood Lactate]\n- 09:03: 7.5 mmol/L  ")
+        .await
+        .expect("send_activity_message should succeed");
+    assert_eq!(response["id"], 42);
+
+    let empty_err = client
+        .send_activity_message("i98765", "   ")
+        .await
+        .expect_err("blank message content must fail validation");
+    assert!(matches!(
+        empty_err,
+        intervals_icu_client::IntervalsError::Validation(_)
+    ));
+
+    let bad_id_err = client
+        .send_activity_message("../evil", "valid")
+        .await
+        .expect_err("invalid activity id must fail validation");
+    assert!(matches!(
+        bad_id_err,
+        intervals_icu_client::IntervalsError::Validation(_)
+    ));
 }

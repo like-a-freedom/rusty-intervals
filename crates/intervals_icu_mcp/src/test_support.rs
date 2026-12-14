@@ -250,6 +250,10 @@ pub mod mock {
         /// Activity ids whose `get_activity_details` calls should fail with
         /// `IntervalsError::NotFound`. Driven by `with_failing_activity_details`.
         pub failing_activity_detail_ids: std::collections::HashSet<String>,
+        /// Records `(activity_id, fields)` passed to `update_activity`.
+        pub updated_activities: Arc<Mutex<Vec<(String, Value)>>>,
+        /// Records `(activity_id, content)` passed to `send_activity_message`.
+        pub sent_activity_messages: Arc<Mutex<Vec<(String, String)>>>,
     }
 
     impl MockIntervalsClient {
@@ -1855,12 +1859,28 @@ pub mod mock {
             Ok("id,name\n1,Test".to_string())
         }
 
+        async fn send_activity_message(
+            &self,
+            activity_id: &str,
+            content: &str,
+        ) -> Result<Value, IntervalsError> {
+            self.sent_activity_messages
+                .lock()
+                .unwrap()
+                .push((activity_id.to_string(), content.to_string()));
+            Ok(json!({ "id": 1, "message": { "content": content } }))
+        }
+
         async fn update_activity(
             &self,
-            _activity_id: &str,
-            _fields: &Value,
+            activity_id: &str,
+            fields: &Value,
         ) -> Result<Value, IntervalsError> {
-            Ok(json!({}))
+            self.updated_activities
+                .lock()
+                .unwrap()
+                .push((activity_id.to_string(), fields.clone()));
+            Ok(fields.clone())
         }
 
         async fn download_activity_file(

@@ -52,6 +52,10 @@ const BUNDLES: &[Bundle] = &[
         ["SKILL.md", "references/calendar.md"]
     ),
     bundle!(
+        "intervals-annotate-activity",
+        ["SKILL.md", "references/lactate.md"]
+    ),
+    bundle!(
         "intervals-manage-profile",
         ["SKILL.md", "references/thresholds.md"]
     ),

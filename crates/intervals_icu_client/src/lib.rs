@@ -209,6 +209,16 @@ pub trait IntervalsClient: Send + Sync + 'static {
             method: "get_activity_messages",
         }))
     }
+    /// Append a comment (message) to a recorded activity (`POST /api/v1/activity/{id}/messages`).
+    async fn send_activity_message(
+        &self,
+        _activity_id: &str,
+        _content: &str,
+    ) -> Result<serde_json::Value> {
+        Err(IntervalsError::Config(ConfigError::Unsupported {
+            method: "send_activity_message",
+        }))
+    }
     async fn search_activities(
         &self,
         query: &str,

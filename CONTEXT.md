@@ -14,8 +14,8 @@ multi-tenant) share one execution pipeline.
 
 | Layer | Role | Stability |
 |---|---|---|
-| **Intent layer** (`intents/`) | Primary public MCP contract: nine curated coaching tools (`plan_training`, `analyze_training`, `modify_training`, `compare_periods`, `assess_recovery`, `manage_profile`, `manage_gear`, `analyze_race`, `track_progress`) handling all deterministic coaching analytics and all writes. `IntentRouter` owns intent tool definitions and dispatch. | Stable. Curated. Survives upstream API drift. |
-| **Read-only query seam** (`dynamic/` read surface) | Secondary public MCP contract: two strictly read-only JSON tools (`discover_raw_data`, `query_raw_data`) exposing long-tail upstream `GET` operations and raw fields when the nine intents are insufficient. Enabled by default; can be disabled via `MCP_READ_ONLY_QUERY_ENABLED=false`. | Bounded. Read-only. Redacted and size-capped. |
+| **Intent layer** (`intents/`) | Primary public MCP contract: ten curated coaching tools (`plan_training`, `analyze_training`, `modify_training`, `annotate_activity`, `compare_periods`, `assess_recovery`, `manage_profile`, `manage_gear`, `analyze_race`, `track_progress`) handling all deterministic coaching analytics and all writes. `IntentRouter` owns intent tool definitions and dispatch. | Stable. Curated. Survives upstream API drift. |
+| **Read-only query seam** (`dynamic/` read surface) | Secondary public MCP contract: two strictly read-only JSON tools (`discover_raw_data`, `query_raw_data`) exposing long-tail upstream `GET` operations and raw fields when the ten intents are insufficient. Enabled by default; can be disabled via `MCP_READ_ONLY_QUERY_ENABLED=false`. | Bounded. Read-only. Redacted and size-capped. |
 | **Dynamic upstream adapter** (`dynamic/`) | Internal capability catalogue: fetches, parses, caches the live OpenAPI spec from `/api/v1/docs` (with build-time fallback), exposes operation metadata, and dispatches HTTP calls for both the intent layer and the read-only query seam. | Adapts. Reflects current upstream shape. Write operations are never exposed directly to MCP clients. |
 
 The intent layer and dynamic adapter connect via an `IntervalsClient` adapter: the typed trait stays as the intent-side contract; the dynamic runtime is the wire-side transport. See [ADR-0001](docs/adr/0001-two-layer-architecture-with-dynamic-upstream-adapter.md), [ADR-0013](docs/adr/0013-read-only-dynamic-query-seam.md), and [ADR-0014](docs/adr/0014-native-rmcp-and-mcp-spec-alignment.md).
@@ -28,7 +28,7 @@ The intent layer and dynamic adapter connect via an `IntervalsClient` adapter: t
   name, input schema, output schema, and handler. Never derived from an
   upstream operation id.
 - **Capability boundary** — the public MCP surface crossed by `tools/list` and
-  `tools/call`. Consists of the nine curated intents (owned by `IntentRouter`)
+  `tools/call`. Consists of the ten curated intents (owned by `IntentRouter`)
   plus the two read-only query seam tools (`discover_raw_data`,
   `query_raw_data`, when enabled). All mutating capabilities remain exclusively
   inside curated intents.

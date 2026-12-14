@@ -60,6 +60,9 @@ async fn api_surface_invoke_activity_methods() {
     let _ = client.get_activity_details("a1").await;
     let _ = client.get_activity_messages("a1").await;
     let _ = client
+        .send_activity_message("a1", "Lactate 4.2 mmol/L")
+        .await;
+    let _ = client
         .get_activity_streams("a1", Some(vec!["watts".into()]))
         .await;
     let _ = client.get_activity_intervals("a1").await;

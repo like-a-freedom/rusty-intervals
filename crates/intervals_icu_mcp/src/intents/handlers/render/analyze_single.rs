@@ -105,6 +105,46 @@ pub(crate) fn render_single(report: SingleReport) -> crate::intents::IntentOutpu
         }
     }
 
+    if let Some(lactate_summary) = crate::domains::lactate::extract_lactate_summary(
+        workout_detail,
+        fetched.intervals.as_ref(),
+        fetched.streams.as_ref(),
+        &fetched.activity_messages,
+    ) {
+        let mut header = format!(
+            "Blood Lactate ({} sample(s), {:.1}–{:.1} mmol/L | Source: {})",
+            lactate_summary.samples.len(),
+            lactate_summary.min_mmol_l,
+            lactate_summary.max_mmol_l,
+            lactate_summary.source.label()
+        );
+        if let Some(device) = lactate_summary.device.as_deref() {
+            header.push_str(&format!(" | Device: {device}"));
+        }
+        content.push(crate::intents::ContentBlock::markdown(header));
+        let rows = lactate_summary
+            .samples
+            .iter()
+            .map(|sample| {
+                vec![
+                    sample.timing.clone(),
+                    sample.context.clone().unwrap_or_else(|| "—".to_string()),
+                    format!("{:.1} mmol/L", sample.mmol_l),
+                    sample.note.clone().unwrap_or_else(|| "—".to_string()),
+                ]
+            })
+            .collect();
+        content.push(crate::intents::ContentBlock::table(
+            vec![
+                "Timing".to_string(),
+                "Context".to_string(),
+                "Lactate".to_string(),
+                "Note".to_string(),
+            ],
+            rows,
+        ));
+    }
+
     let activity_message_rows = build_activity_message_rows(&fetched.activity_messages);
     if !activity_message_rows.is_empty() {
         content.extend(workout_comments_blocks(activity_message_rows));
@@ -625,5 +665,35 @@ mod tests {
         assert!(!full.contains("Workout Notes"), "{full}");
         assert!(!full.contains("HR Zone Distribution"), "{full}");
         assert!(!full.contains("Paired Event"), "{full}");
+    }
+
+    #[test]
+    fn renders_blood_lactate_section_and_strips_raw_block_from_workout_notes() {
+        let detail = serde_json::json!({
+            "moving_time": 3300,
+            "distance": 12000.0,
+            "description": "Felt controlled on the track.\n\n[Blood Lactate]\ndevice: EN31025110264\n- 09:03 (+23:00 | Int #2 | HR 171 bpm | 4:00/km): 7.5 mmol/L\n- 09:43 (+08:00 post): 2.5 mmol/L [clearance]\n[/Blood Lactate]"
+        });
+
+        let mut summary_report = report_with(FetchedAnalysisData {
+            workout_detail: Some(detail.clone()),
+            ..Default::default()
+        });
+        summary_report.mode = SingleAnalysisMode::Summary;
+        let summary_text = rendered_all_content(&render_single(summary_report));
+        assert!(summary_text.contains("Blood Lactate (2 sample(s), 2.5–7.5 mmol/L"));
+        assert!(summary_text.contains("Device: EN31025110264"));
+        assert!(summary_text.contains("7.5 mmol/L"));
+        assert!(summary_text.contains("clearance"));
+
+        let mut detailed_report = report_with(FetchedAnalysisData {
+            workout_detail: Some(detail),
+            ..Default::default()
+        });
+        detailed_report.mode = SingleAnalysisMode::Detailed;
+        let detailed_text = rendered_all_content(&render_single(detailed_report));
+        assert!(detailed_text.contains("Workout Notes\n  Felt controlled on the track."));
+        assert!(!detailed_text.contains("[/Blood Lactate]"));
+        assert!(detailed_text.contains("Blood Lactate (2 sample(s), 2.5–7.5 mmol/L"));
     }
 }

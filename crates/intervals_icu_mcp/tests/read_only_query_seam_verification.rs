@@ -425,10 +425,10 @@ async fn verify_ten_representative_agent_workflows_and_token_budgets() {
 
     // 1. tools/list surface and schema budget check
     let tools = service.list_tools(Default::default()).await.unwrap();
-    assert_eq!(tools.tools.len(), 11);
+    assert_eq!(tools.tools.len(), 12);
     let tools_json = serde_json::to_string(&tools.tools).unwrap();
     eprintln!(
-        "Prompt 1 (tools/list 11 tools): {} bytes (~{} tokens)",
+        "Prompt 1 (tools/list 12 tools): {} bytes (~{} tokens)",
         tools_json.len(),
         tools_json.len() / 4
     );

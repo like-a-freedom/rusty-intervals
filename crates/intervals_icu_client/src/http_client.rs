@@ -686,6 +686,14 @@ impl crate::IntervalsClient for ReqwestIntervalsClient {
         self.fetch_activity_messages(activity_id).await
     }
 
+    async fn send_activity_message(
+        &self,
+        activity_id: &str,
+        content: &str,
+    ) -> Result<serde_json::Value> {
+        self.fetch_send_activity_message(activity_id, content).await
+    }
+
     async fn get_activity_streams(
         &self,
         activity_id: &str,

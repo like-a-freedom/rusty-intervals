@@ -5,6 +5,6 @@
 }
 ---
 
-Use `modify_training` for a bounded calendar edit. Resolve the affected events and keep the change within the user's authorization.
+Use `modify_training` for planned calendar events. Resolve the affected events and stay within the user's authorization. For completed workouts (blood lactate, notes, custom fields), use `annotate_activity`.
 
 Read [preview and apply](references/calendar.md) before changing events, especially for ranges or deletion.

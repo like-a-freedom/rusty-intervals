@@ -39,19 +39,16 @@ impl IntentHandler for AnalyzeTrainingHandler {
     }
 
     fn description(&self) -> &'static str {
-        "Analyzes training for a single workout or a period. Returns power anchors (eFTP, W', pMax), \
-         ESPE durability/bias, W' depletion (WDRM), aerobic decoupling (ISDM), Z2 HR stability, \
-         terrain, nutrition, calendar events, and a Fitness Snapshot (CTL/ATL/TSB/ramp rate). \
-         Period mode adds TID, NDLI, heat stress, real power-curve deltas, ACWR/monotony/strain, \
-         and optional session table (`include_sessions`).\n\n\
-         Use for workout quality, fatigue, pacing, or period trends. Do NOT use for planning \
-         (`plan_training`), readiness (`assess_recovery`), or post-race debrief (`analyze_race`). \
-         For unmapped raw endpoints use `discover_raw_data`.\n\n\
-         Single: `target_type=\"single\"` with `date` or `activity_id` (plus optional `compare_with_plan`, \
-         or `stream_start_s`/`stream_end_s` in `streams` mode). Period: `target_type=\"period\"` with \
-         `period_start=\"2025-04-01\"` and `period_end=\"2025-06-30\"` (Do not use start_date/end_date; \
-         optional `include_plan_context`, `library_folder_id`). \
-         Depth (`analysis_type`): `summary`, `detailed`, `intervals`, `streams`."
+        "Analyzes training for a single workout or a period: power anchors (eFTP, W', pMax), ESPE, WDRM, \
+         decoupling (ISDM), Z2 HR stability, terrain, nutrition, blood lactate readback, calendar events, \
+         and Fitness Snapshot (CTL/ATL/TSB/ramp). Period adds TID, NDLI, heat, power-curve deltas, \
+         ACWR/monotony/strain, and `include_sessions`.\n\n\
+         Not for planning (`plan_training`), readiness (`assess_recovery`), race debrief (`analyze_race`), \
+         or activity annotations (`annotate_activity`). Raw endpoints: `discover_raw_data`.\n\n\
+         Single: `target_type=\"single\"` + `date` or `activity_id` (`compare_with_plan`, `stream_start_s`/\
+         `stream_end_s`). Period: `target_type=\"period\"` + `period_start=\"2025-04-01\"`, \
+         `period_end=\"2025-06-30\"` (Do not use start_date/end_date; `include_plan_context`, \
+         `library_folder_id`). `analysis_type`: `summary`, `detailed`, `intervals`, `streams`."
     }
 
     fn input_schema(&self) -> Value {

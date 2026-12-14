@@ -896,6 +896,12 @@ async fn e2e_stdio_lists_tools_and_calls_profile() {
                 "bounded replay protection must not advertise unbounded idempotence"
             );
         }
+        if tool.name == "annotate_activity" {
+            assert_eq!(annotations.read_only_hint, Some(false));
+            assert_eq!(annotations.destructive_hint, Some(true));
+            assert_eq!(annotations.idempotent_hint, Some(false));
+            assert_eq!(annotations.open_world_hint, Some(true));
+        }
         assert!(
             annotations.read_only_hint.is_some()
                 && annotations.destructive_hint.is_some()

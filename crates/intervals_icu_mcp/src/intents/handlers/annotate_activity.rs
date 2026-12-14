@@ -376,10 +376,11 @@ impl IntentHandler for AnnotateActivityHandler {
     }
 
     fn description(&self) -> &'static str {
-        "Annotates a completed activity with blood lactate (mmol/L), notes, or custom fields. \
-         Aligns timestamps to intervals/streams into a `[Blood Lactate]` block in `description` \
-         (default, no Supporter needed) and/or comments. Preview with `dry_run: true`; requires \
-         `idempotency_token`. Strava activities are read-only."
+        "Annotates a completed activity with blood lactate (mmol/L), notes, or scalar custom fields \
+         (not planned calendar events: use `modify_training`). Aligns timestamps to intervals/streams \
+         (mapping draws <=90s after a work rep back to that rep) and upserts `[Blood Lactate]` in \
+         `description` (default, free, readable by all agents) and/or comments. Preview with `dry_run: true`; \
+         requires `idempotency_token`. Strava activities are read-only."
     }
 
     fn input_schema(&self) -> Value {

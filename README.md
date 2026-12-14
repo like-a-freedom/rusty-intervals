@@ -8,7 +8,7 @@ A high-performance **Rust MCP server for Intervals.icu** designed around one ide
 ![Rust](https://img.shields.io/badge/rust-stable-orange.svg)
 ![License](https://img.shields.io/badge/license-MIT-blue.svg)
 
-> **Public contract:** 9 high-level intents + 2 read-only raw query seam tools + athlete/stream resources + 10 coaching skills
+> **Public contract:** 10 high-level intents + 2 read-only raw query seam tools + athlete/stream resources + 11 coaching skills
 > **Internal execution layer:** dynamic OpenAPI runtime that stays aligned with Intervals.icu  
 > **Design goal:** respect the agent's context window and return decision-ready coaching context
 
@@ -132,9 +132,9 @@ Mutating intents are designed for agents:
 
 - business identifiers instead of opaque system-first flows
 - `dry_run` previews for risky changes
-- `idempotency_token` replay protection for `plan_training` and `modify_training` writes and `manage_profile` threshold updates, not previews or gear updates
+- `idempotency_token` replay protection for `plan_training`, `modify_training`, `annotate_activity`, and `manage_profile` threshold updates, not previews or gear updates
 
-When a mutation is cancelled, panics, loses its response, or returns an error after it may have reached Intervals.icu, its outcome is uncertain. Retries with the same idempotency token are blocked rather than dispatched again. Local validation for `plan_training` and `modify_training` runs before the journal reserves an operation.
+When a mutation is cancelled, panics, loses its response, or returns an error after it may have reached Intervals.icu, its outcome is uncertain. Retries with the same idempotency token are blocked rather than dispatched again. Local validation for `plan_training`, `modify_training`, and `annotate_activity` runs before the journal reserves an operation.
 
 The standard HTTP and STDIO server modes use a local SQLite journal. The operation key includes the normalized upstream base URL, athlete ID, and idempotency token. Older SQLite entries without upstream and athlete scope block the same key without replaying their result for as long as the old entry is retained. Changing the configured athlete or upstream does not make those keys safe to repeat. The journal commits a reservation before invoking the mutation handler. It stores hashes rather than raw operation tokens, fingerprints, or owners. An uncertain operation remains in the database indefinitely; process restarts do not make it retryable. A confirmed result is encrypted and retained for 24 hours, then the same token can be treated as a new operation. Do not reuse tokens for separate user actions.
 
@@ -254,6 +254,10 @@ and RPE when present. A recorded pace or power submaximal test can also include
 the Intervals.icu classification and reasons. Missing or insufficient evidence
 does not produce a fatigue verdict and does not change the workout grade.
 
+### Blood lactate and activity annotations
+
+Use `annotate_activity` to attach capillary blood lactate readings (`mmol/L`), workout notes, or scalar custom activity fields to completed recorded activities (not planned calendar events: use `modify_training`). The handler aligns meter timestamps (ISO-8601, US `MM/DD/YYYY HH:MM`, EU `DD.MM.YYYY HH:MM`, or `HH:MM`) to intervals and streams, attributes draws taken within 90 seconds after a `WORK` interval back to that rep, and upserts a `[Blood Lactate] ... [/Blood Lactate]` block in `activity.description` (default, works without Intervals.icu Supporter) and/or activity comments while preserving existing athlete notes. Preview with `dry_run: true`, apply with a fresh `idempotency_token`, and read back automatically in any single-workout `analyze_training` mode. Strava-sourced activities are rejected at preflight because Intervals.icu treats them as API read-only. See [ADR-0017](docs/adr/0017-activity-annotations-and-blood-lactate.md).
+
 ### Current plan and workout library
 
 For period `analyze_training`, set `include_plan_context: true` to read the current
@@ -294,7 +298,7 @@ LLM Host (VS Code / Claude / Cursor / other MCP client)
             v
   +----------------------------------------------------+
   | Public MCP Surface                                 |
-  | 9 curated intents + 2 read-only raw query tools    |
+  | 10 curated intents + 2 read-only raw query tools   |
   | + 1 profile resource + 3 activity stream templates |
   +----------------------------------------------------+
             |

@@ -47,7 +47,7 @@ Internal execution      — typed Intervals.icu client and optional dynamic disp
 ```
 
 The MCP capability boundary is intentionally smaller than the internal execution layer:
-`tools/list` returns the nine curated intent tools (with MCP `title` and `ToolAnnotations`) plus (when `MCP_READ_ONLY_QUERY_ENABLED`
+`tools/list` returns the ten curated intent tools (with MCP `title` and `ToolAnnotations`) plus (when `MCP_READ_ONLY_QUERY_ENABLED`
 is enabled, the default) `discover_raw_data` and `query_raw_data` as a strictly `GET`-only,
 JSON-only, credential-redacted, 48 KB-capped read fallback. Alongside tools and resources,
 the server exposes curated coaching `prompts` (`prompts/list`, `prompts/get`) and tenant-isolated
@@ -56,10 +56,11 @@ the server exposes curated coaching `prompts` (`prompts/list`, `prompts/get`) an
 protocol-agnostic `ExecutionContext` cancellation and progress signals through read-only multi-call
 orchestration while keeping journaled mutations atomic once reserved. OpenAPI operation ids remain
 private implementation capabilities and are neither listed as individual MCP tools nor
-accepted as `tools/call` names. See [ADR-0013](adr/0013-read-only-dynamic-query-seam.md) and
-[ADR-0014](adr/0014-native-rmcp-and-mcp-spec-alignment.md).
+accepted as `tools/call` names. See [ADR-0013](adr/0013-read-only-dynamic-query-seam.md),
+[ADR-0014](adr/0014-native-rmcp-and-mcp-spec-alignment.md), and
+[ADR-0017](adr/0017-activity-annotations-and-blood-lactate.md).
 
-Native `skills/list` and `skills/get` publish ten embedded coaching skills: one
+Native `skills/list` and `skills/get` publish eleven embedded coaching skills: one
 per intent and a raw-query workflow. `skills.rs` maps an explicit compile-time
 file allowlist to rmcp manifests and `resources/read`, with SHA-256 digests,
 byte sizes and public cache hints. Only entrypoints appear in `resources/list`;
@@ -80,7 +81,7 @@ The browser session is in-memory and provides CSRF protection and a default athl
 
 ### Mutation journal
 
-Durable replay covers non-dry-run writes with an `idempotency_token` in `plan_training` and `modify_training`, as well as `manage_profile` threshold updates. After local validation, the journal reserves the scoped key (normalized upstream URL, athlete, and token) before calling upstream. Completed results can replay for 24 hours to the original owner. HTTP ownership follows the JWT identity. Active operations left behind at restart become unknown. Unknown records block resubmission indefinitely. The SQLite v1-to-v2 schema upgrade preserves older unscoped rows. They block matching keys without replay while retained.
+Durable replay covers non-dry-run writes with an `idempotency_token` in `plan_training`, `modify_training`, `annotate_activity`, and `manage_profile` threshold updates. After local validation, the journal reserves the scoped key (normalized upstream URL, athlete, and token) before calling upstream. Completed results can replay for 24 hours to the original owner. HTTP ownership follows the JWT identity. Active operations left behind at restart become unknown. Unknown records block resubmission indefinitely. The SQLite v1-to-v2 schema upgrade preserves older unscoped rows. They block matching keys without replay while retained.
 
 There is no JSON import for either the token registry or the operation history. Unset the obsolete registry environment variable and use a separate SQLite file; reissue registry-backed JWTs. Do not replace a legacy journal with an empty database and resume automatic retries: preserve the old files and reconcile outstanding writes upstream first. An existing non-SQLite file at the state path fails startup without importing or overwriting it.
 

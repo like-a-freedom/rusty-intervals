@@ -21,7 +21,7 @@ Purpose: crate-level operating manual for coding agents working in `crates/inter
 
 `intervals_icu_mcp` is the MCP server crate that:
 - implements `IntervalsMcpHandler` (RMCP `ServerHandler`),
-- exposes nine curated coaching intents plus two read-only raw query tools (`discover_raw_data`, `query_raw_data`, enabled by default via `MCP_READ_ONLY_QUERY_ENABLED`) and resources (`intervals-icu://athlete/profile` + three `activity://{activity_id}/streams/...` templates); individual OpenAPI operations and writes stay internal,
+- exposes ten curated coaching intents (including `annotate_activity`) plus two read-only raw query tools (`discover_raw_data`, `query_raw_data`, enabled by default via `MCP_READ_ONLY_QUERY_ENABLED`), resources (`intervals-icu://athlete/profile` + three `activity://{activity_id}/streams/...` templates), and eleven embedded coaching skills; individual OpenAPI operations and writes stay internal,
 - uses `IntervalsClient` for typed upstream calls, optionally dispatching mapped calls through the dynamic OpenAPI runtime,
 - exposes prompts/resources for training analytics workflows,
 - supports HTTP/stdio MCP usage.
@@ -32,14 +32,14 @@ Purpose: crate-level operating manual for coding agents working in `crates/inter
 - `src/skills.rs`, `skills/` — embedded coaching skills, native discovery and resource reads; JSON flow frontmatter is a YAML subset, parsed without a new dependency.
 - `src/main.rs` — binary entry point; `run` in `src/lib.rs` selects STDIO or Streamable HTTP and wires transport-specific state.
 - `src/auth.rs`, `src/auth_ui.rs`, `src/token_registry.rs` — JWT exchange and verification, browser token administration, and registry persistence.
-- `src/state_store.rs`, `src/intents/journal.rs` — SQLite startup and durable replay for `plan_training`, `modify_training`, and `manage_profile` threshold writes using `idempotency_token`.
+- `src/state_store.rs`, `src/intents/journal.rs` — SQLite startup and durable replay for `plan_training`, `modify_training`, `annotate_activity`, and `manage_profile` threshold writes using `idempotency_token`.
 - `src/metrics.rs`, `src/session.rs` — HTTP/Prometheus instrumentation and rmcp session lifecycle.
 - `build.rs` — optional build-time OpenAPI spec bundling (`INTERVALS_ICU_FETCH_SPEC_AT_BUILD=1`) for Tier 2 fallback.
 - `src/dynamic/` — OpenAPI parsing, registry generation, dispatch runtime, and `raw_query/` (`discover.rs`, `execute.rs`, `policy.rs`).
 - `src/compact.rs` — compact response shaping/token-efficiency behavior and dot-path `project_value_fields`.
-- `src/domains/` — domain-specific prompt/resource/tool helpers (including `progress.rs` for progress tracking domain types).
+- `src/domains/` — domain-specific helpers and value objects (including `lactate.rs` + `lactate/` for blood lactate validation/alignment/codec/readback and `progress.rs` for progress tracking).
 - `src/engines/` — deterministic analytics: `changepoint.rs` (CTL plateau detection), `progress_tracking.rs` (progress report assembly, TID drift, hypotheses), `coach_metrics.rs` (load/HRV helpers), and many more.
-- `src/intents/handlers/` — 9 intent handlers including `track_progress.rs` (progress tracking) and `render/progress.rs` (progress report markdown rendering).
+- `src/intents/handlers/` — 10 intent handlers including `annotate_activity.rs` (recorded activity annotations + `annotate_activity/render.rs`), `track_progress.rs` (progress tracking), and `render/progress.rs`.
 - `tests/e2e_http.rs`, `tests/http_mode_integration.rs`, `tests/e2e_mcp_tools_call.rs`, `tests/read_only_query_seam_verification.rs`, and `tests/e2e_stdio.rs` — end-to-end contract and multi-tenant isolation tests.
 - `tests/dispatch_tests.rs` and `tests/dynamic_registry_tests.rs` — dynamic tool/runtime correctness.
 - `tests/progress_tracking_integration.rs` — progress engine-level integration tests.

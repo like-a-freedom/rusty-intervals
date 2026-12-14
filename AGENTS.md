@@ -16,13 +16,13 @@ Purpose: operating manual for coding agents working in `rusty-intervals-mcp`.
 - Workspace crates:
   - `crates/intervals_icu_client` — HTTP client, circuit breaker, upstream
     metrics + failure logging, API compatibility helpers
-  - `crates/intervals_icu_mcp` — MCP server, 9 intent handlers (including
-    `track_progress`), read-only raw query seam (`discover_raw_data`,
-    `query_raw_data`), dynamic OpenAPI tool registry, prompts/resources,
-    native embedded coaching skills (`skills/list`, `skills/get`, `resources/read`),
-    request correlation (`request_id` / real client IP) and session
-    lifecycle logging (`session.rs`), and local SQLite state for the
-    token registry and training mutation journal
+  - `crates/intervals_icu_mcp` — MCP server, 10 intent handlers (including
+    `annotate_activity` and `track_progress`), read-only raw query seam
+    (`discover_raw_data`, `query_raw_data`), dynamic OpenAPI tool registry,
+    prompts/resources, native embedded coaching skills (`skills/list`,
+    `skills/get`, `resources/read`), request correlation (`request_id` /
+    real client IP) and session lifecycle logging (`session.rs`), and local
+    SQLite state for the token registry and training mutation journal
 - Important docs:
   - `README.md` — setup, runtime usage, token-efficiency behavior, env vars
     (incl. `RUST_LOG_FORMAT` / `RUST_LOG_COLOR`)

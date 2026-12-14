@@ -1,12 +1,13 @@
 # intervals_icu_mcp
 
-The Intervals.icu MCP server uses `rmcp` and exposes nine curated intents:
+The Intervals.icu MCP server uses `rmcp` and exposes ten curated intents:
 
 | Intent | Purpose |
 |---|---|
 | `plan_training` | Build a training plan for a date range |
 | `analyze_training` | Analyze a workout or training period |
 | `modify_training` | Create, adjust, or delete planned workouts and events |
+| `annotate_activity` | Attach aligned blood lactate readings (mmol/L), notes, or custom fields to completed activities |
 | `compare_periods` | Compare two training periods |
 | `assess_recovery` | Assess readiness and recovery |
 | `manage_profile` | Read or update the athlete profile |
@@ -14,7 +15,7 @@ The Intervals.icu MCP server uses `rmcp` and exposes nine curated intents:
 | `analyze_race` | Analyze race performance |
 | `track_progress` | Track long-term progress and trends |
 
-OpenAPI operations stay internal. When `MCP_READ_ONLY_QUERY_ENABLED` is enabled (the default), `tools/list` also exposes `discover_raw_data` and `query_raw_data` as a `GET`-only, JSON-only, credential-redacted, 48 KB-capped fallback for unrendered endpoints or fields. Durable mutation replay covers `plan_training` and `modify_training` writes and `manage_profile` threshold updates using `idempotency_token`; it does not apply to previews or gear updates.
+OpenAPI operations stay internal. When `MCP_READ_ONLY_QUERY_ENABLED` is enabled (the default), `tools/list` also exposes `discover_raw_data` and `query_raw_data` as a `GET`-only, JSON-only, credential-redacted, 48 KB-capped fallback for unrendered endpoints or fields. Durable mutation replay covers `plan_training`, `modify_training`, `annotate_activity`, and `manage_profile` threshold updates using `idempotency_token`; it does not apply to previews or gear updates.
 
 ## Run the server
 

@@ -29,24 +29,28 @@ universally readable by both this server and any other Intervals.icu MCP client 
   `lactate_samples` array (`mmol_l`, `timestamp` / `elapsed_s` / `interval_index`,
   optional `note`), optional `clock_offset_s`, `device`, general `note`, and
   `custom_fields`.
-- Perform deterministic validation (`0.1..=30.0 mmol/L`, protected-field guard,
-  `source == "STRAVA"` preflight rejection) and timeline alignment in a pure domain
-  module (`domains/lactate.rs`). Attribute recovery or immediate post-workout draws
-  taken within 90 seconds of a preceding `WORK` interval back to that work rep so HR
-  and pace/power reflect the effort that produced the lactate.
+- Perform deterministic validation (`0.1..=30.0 mmol/L` rounded to `0.01 mmol/L`,
+  protected-field guard, delimiter-injection guard, `source == "STRAVA"` preflight
+  rejection) and timeline alignment in a pure domain module (`domains/lactate.rs`
+  with pathless submodules `align.rs`, `codec.rs`, and `readback.rs`). Attribute
+  recovery or immediate post-workout draws taken within 90 seconds of a preceding
+  `WORK` interval back to that work rep so HR and pace/power reflect the effort that
+  produced the lactate, preferring `WORK` intervals on shared boundaries.
 - Default `target` to `"description"`, upserting a delimited
   `[Blood Lactate] ... [/Blood Lactate]` block in `activity.description` while
-  preserving all athlete prose notes outside the block. Support `"comment"` and
-  `"both"` targets via `IntervalsClient::send_activity_message` (`POST /activity/{id}/messages`).
+  preserving all athlete prose notes outside complete blocks (and preserving existing
+  lactate blocks during note-only updates). Support `"comment"` and `"both"` targets
+  via `IntervalsClient::send_activity_message` (`POST /activity/{id}/messages`).
 - Enforce `dry_run` preview support and `OperationJournal` idempotency protection
   (`requires_idempotency_token = true`, `ToolAnnotationsSpec::destructive_open_world()`).
 - Surface blood lactate automatically in `analyze_training` across all single-workout
   modes (`summary`, `detailed`, `intervals`, `streams`) by reading `[Blood Lactate]`
   from `description` or `messages`, with automatic fallback to native Intervals.icu
   interval lactate fields (`average_lactate`/`max_lactate`) and `lactate` streams.
-  Strip the structured block from `Workout Notes` to avoid duplication and truncation.
+  Strip complete structured blocks from `Workout Notes` and `Workout Comments` to
+  avoid duplication and truncation.
 - Ship an embedded coaching skill (`intervals-annotate-activity`) describing the
-  multi-date meter CSV workflow.
+  multi-date meter CSV workflow. See the [retrospective spec](../superpowers/specs/2026-12-14-activity-annotations-and-blood-lactate-spec.md).
 
 ## Consequences
 

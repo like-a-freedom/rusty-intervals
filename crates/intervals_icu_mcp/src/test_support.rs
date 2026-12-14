@@ -254,6 +254,8 @@ pub mod mock {
         pub updated_activities: Arc<Mutex<Vec<(String, Value)>>>,
         /// Records `(activity_id, content)` passed to `send_activity_message`.
         pub sent_activity_messages: Arc<Mutex<Vec<(String, String)>>>,
+        /// Injectable error for `send_activity_message`.
+        pub send_activity_message_error: Option<IntervalsError>,
     }
 
     impl MockIntervalsClient {
@@ -1864,6 +1866,9 @@ pub mod mock {
             activity_id: &str,
             content: &str,
         ) -> Result<Value, IntervalsError> {
+            if let Some(error) = &self.send_activity_message_error {
+                return Err(super::clone_intervals_error(error));
+            }
             self.sent_activity_messages
                 .lock()
                 .unwrap()

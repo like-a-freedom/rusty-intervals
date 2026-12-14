@@ -111,38 +111,7 @@ pub(crate) fn render_single(report: SingleReport) -> crate::intents::IntentOutpu
         fetched.streams.as_ref(),
         &fetched.activity_messages,
     ) {
-        let mut header = format!(
-            "Blood Lactate ({} sample(s), {:.1}–{:.1} mmol/L | Source: {})",
-            lactate_summary.samples.len(),
-            lactate_summary.min_mmol_l,
-            lactate_summary.max_mmol_l,
-            lactate_summary.source.label()
-        );
-        if let Some(device) = lactate_summary.device.as_deref() {
-            header.push_str(&format!(" | Device: {device}"));
-        }
-        content.push(crate::intents::ContentBlock::markdown(header));
-        let rows = lactate_summary
-            .samples
-            .iter()
-            .map(|sample| {
-                vec![
-                    sample.timing.clone(),
-                    sample.context.clone().unwrap_or_else(|| "—".to_string()),
-                    format!("{:.1} mmol/L", sample.mmol_l),
-                    sample.note.clone().unwrap_or_else(|| "—".to_string()),
-                ]
-            })
-            .collect();
-        content.push(crate::intents::ContentBlock::table(
-            vec![
-                "Timing".to_string(),
-                "Context".to_string(),
-                "Lactate".to_string(),
-                "Note".to_string(),
-            ],
-            rows,
-        ));
+        content.extend(build_blood_lactate_blocks(&lactate_summary));
     }
 
     let activity_message_rows = build_activity_message_rows(&fetched.activity_messages);
@@ -695,5 +664,40 @@ mod tests {
         assert!(detailed_text.contains("Workout Notes\n  Felt controlled on the track."));
         assert!(!detailed_text.contains("[/Blood Lactate]"));
         assert!(detailed_text.contains("Blood Lactate (2 sample(s), 2.5–7.5 mmol/L"));
+
+        // Comment-stored [Blood Lactate] is surfaced in the Blood Lactate table and stripped from Workout Comments.
+        let comment_report = report_with(FetchedAnalysisData {
+            workout_detail: Some(serde_json::json!({
+                "moving_time": 1800,
+                "distance": 6000.0
+            })),
+            activity_messages: vec![intervals_icu_client::ActivityMessage {
+                id: 10,
+                athlete_id: Some("i1".to_string()),
+                name: Some("Athlete".to_string()),
+                created: Some("2026-12-07T10:00:00Z".to_string()),
+                message_type: Some("TEXT".to_string()),
+                content: Some(
+                    "Coach note\n\n[Blood Lactate]\n- 09:03 (+23:00): 1.85 mmol/L\n[/Blood Lactate]"
+                        .to_string(),
+                ),
+                activity_id: Some("act-1".to_string()),
+                start_index: None,
+                end_index: None,
+                attachment_url: None,
+                attachment_mime_type: None,
+                deleted: None,
+            }],
+            ..Default::default()
+        });
+        let comment_text = rendered_all_content(&render_single(comment_report));
+        assert!(
+            comment_text.contains(
+                "Blood Lactate (1 sample(s), 1.85–1.85 mmol/L | Source: Activity Comment)"
+            ),
+            "{comment_text}"
+        );
+        assert!(comment_text.contains("Coach note"), "{comment_text}");
+        assert!(!comment_text.contains("[/Blood Lactate]"), "{comment_text}");
     }
 }

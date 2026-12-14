@@ -184,6 +184,48 @@ pub fn build_detailed_workout_rows(workout_detail: Option<&Value>) -> Vec<Vec<St
 
 const MAX_WORKOUT_DESCRIPTION_CHARS: usize = 500;
 
+pub fn build_blood_lactate_blocks(
+    summary: &crate::domains::lactate::LactateSummary,
+) -> Vec<ContentBlock> {
+    let mut header = format!(
+        "Blood Lactate ({} sample(s), {}–{} mmol/L | Source: {})",
+        summary.samples.len(),
+        crate::domains::lactate::format_mmol_l(summary.min_mmol_l),
+        crate::domains::lactate::format_mmol_l(summary.max_mmol_l),
+        summary.source.label()
+    );
+    if let Some(device) = summary.device.as_deref() {
+        header.push_str(&format!(" | Device: {device}"));
+    }
+    let rows = summary
+        .samples
+        .iter()
+        .map(|sample| {
+            vec![
+                sample.timing.clone(),
+                sample.context.clone().unwrap_or_else(|| "—".to_string()),
+                format!(
+                    "{} mmol/L",
+                    crate::domains::lactate::format_mmol_l(sample.mmol_l)
+                ),
+                sample.note.clone().unwrap_or_else(|| "—".to_string()),
+            ]
+        })
+        .collect();
+    vec![
+        ContentBlock::markdown(header),
+        ContentBlock::table(
+            vec![
+                "Timing".to_string(),
+                "Context".to_string(),
+                "Lactate".to_string(),
+                "Note".to_string(),
+            ],
+            rows,
+        ),
+    ]
+}
+
 pub fn build_workout_notes_block(workout_detail: Option<&Value>) -> Option<ContentBlock> {
     let raw_description = workout_detail?
         .as_object()?
@@ -254,8 +296,7 @@ pub fn build_activity_message_rows(
             let content = message
                 .content
                 .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())?;
+                .and_then(crate::domains::lactate::strip_lactate_block)?;
 
             let when = message
                 .created

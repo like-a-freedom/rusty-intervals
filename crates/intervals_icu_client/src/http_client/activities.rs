@@ -203,6 +203,7 @@ impl ReqwestIntervalsClient {
         activity_id: &str,
         fields: &serde_json::Value,
     ) -> Result<serde_json::Value> {
+        crate::utils::validate_single_activity_id(activity_id)?;
         let url = format!("{}/api/v1/activity/{}", self.base_url, activity_id);
         self.execute_json(self.request(reqwest::Method::PUT, &url).json(fields))
             .await

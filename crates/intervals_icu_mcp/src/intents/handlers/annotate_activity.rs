@@ -1,10 +1,8 @@
 //! Annotate Activity Intent Handler.
 //!
-//! Records structured capillary blood lactate measurements, workout notes, and
-//! optional custom activity fields onto a completed Intervals.icu activity
-//! (without requiring Intervals.icu Supporter). Supports deterministic timeline
-//! and interval alignment, `dry_run` preview, Strava preflight checks, and
-//! `OperationJournal` idempotency protection.
+//! Orchestrates validation, activity resolution, Strava preflight checks,
+//! timeline/interval alignment (delegated to `domains::lactate`), upstream writes,
+//! and presentation (delegated to `annotate_activity/render.rs`).
 
 use async_trait::async_trait;
 use intervals_icu_client::IntervalsClient;
@@ -16,52 +14,22 @@ use std::sync::Arc;
 use crate::content::ExecutionContext;
 use crate::content::date::parse_date;
 use crate::domains::lactate::{
-    AlignedLactateSample, LactateSampleInput, MAX_CLOCK_OFFSET_SECS, MAX_LACTATE_SAMPLES,
-    align_lactate_samples, build_timeline_context, format_lactate_block, format_sample_timing,
-    merge_lactate_blocks, parse_sample_timestamp, sanitize_device, upsert_lactate_block,
-    validate_lactate_mmol,
+    LactateSampleInput, MAX_CLOCK_OFFSET_SECS, align_lactate_samples, build_timeline_context,
+    format_lactate_block, is_strava_source, merge_lactate_blocks, upsert_lactate_block,
+    validate_custom_activity_fields, validate_general_note, validate_lactate_sample_batch,
 };
 use crate::engines::analysis_fetch::fetch_activity_streams;
-use crate::engines::analyze_training::AnalyzeReport;
 use crate::engines::analyze_training::single::{SingleActivityResolution, resolve_single_activity};
-use crate::intents::handlers::render::presentation::{
-    single_multiple_activities_blocks, single_no_activities_blocks,
-};
-use crate::intents::{
-    ContentBlock, IdempotencyCache, IntentError, IntentHandler, IntentOutput, OutputMetadata,
-};
+use crate::intents::{IdempotencyCache, IntentError, IntentHandler, IntentOutput};
 
-/// Protected Intervals.icu core activity fields that must never be overwritten via `custom_fields`.
-const PROTECTED_ACTIVITY_FIELDS: &[&str] = &[
-    "id",
-    "icu_athlete_id",
-    "source",
-    "strava_id",
-    "external_id",
-    "start_date",
-    "start_date_local",
-    "type",
-    "description",
-    "elapsed_time",
-    "moving_time",
-    "icu_recording_time",
-    "distance",
-    "icu_distance",
-    "icu_training_load",
-    "icu_intervals",
-    "icu_groups",
-    "stream_types",
-    "created",
-    "analyzed",
-];
+mod render;
 
-/// Maximum character length for a general workout note passed to `annotate_activity`.
-const MAX_GENERAL_NOTE_CHARS: usize = 2000;
+use render::{AnnotationView, render_applied, render_preview, render_unresolved_activity};
 
 /// Target surface on the recorded Intervals.icu activity.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-enum AnnotationTarget {
+pub(super) enum AnnotationTarget {
     #[default]
     Description,
     Comment,
@@ -69,15 +37,15 @@ enum AnnotationTarget {
 }
 
 impl AnnotationTarget {
-    const fn writes_activity(self) -> bool {
+    pub(super) const fn writes_activity(self) -> bool {
         matches!(self, Self::Description | Self::Both)
     }
 
-    const fn writes_comment(self) -> bool {
+    pub(super) const fn writes_comment(self) -> bool {
         matches!(self, Self::Comment | Self::Both)
     }
 
-    const fn as_str(self) -> &'static str {
+    pub(super) const fn as_str(self) -> &'static str {
         match self {
             Self::Description => "description",
             Self::Comment => "comment",
@@ -104,6 +72,18 @@ struct LactateSampleDto {
     /// Sample note.
     #[serde(skip_serializing_if = "Option::is_none")]
     note: Option<String>,
+}
+
+impl From<&LactateSampleDto> for LactateSampleInput {
+    fn from(dto: &LactateSampleDto) -> Self {
+        Self {
+            mmol_l: dto.mmol_l,
+            timestamp: dto.timestamp.clone(),
+            elapsed_s: dto.elapsed_s,
+            interval_index: dto.interval_index,
+            note: dto.note.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -157,8 +137,7 @@ impl AnnotateActivityHandler {
     }
 
     pub(crate) fn validate_before_write(input: &Value) -> Result<(), IntentError> {
-        let parsed = decode_and_validate_input(input)?;
-        let _ = parsed;
+        let _ = decode_and_validate_input(input)?;
         Ok(())
     }
 }
@@ -178,7 +157,13 @@ fn decode_and_validate_input(input: &Value) -> Result<AnnotateActivityInput, Int
         IntentError::validation(format!("Invalid annotate_activity input: {error}"))
     })?;
 
-    // Target resolution validation: activity_id alone OR date (+ optional description_contains).
+    validate_target_selector(&parsed)?;
+    validate_mutation_payload(&parsed)?;
+
+    Ok(parsed)
+}
+
+fn validate_target_selector(parsed: &AnnotateActivityInput) -> Result<(), IntentError> {
     match (parsed.activity_id.as_deref(), parsed.date.as_deref()) {
         (Some(id), None) => {
             if parsed.description_contains.is_some() {
@@ -193,22 +178,19 @@ fn decode_and_validate_input(input: &Value) -> Result<AnnotateActivityInput, Int
                     "Supply one recorded activity ID from this athlete's activity list.",
                 ));
             }
+            Ok(())
         }
-        (None, Some(date)) => {
-            parse_date(date, "date")?;
-        }
-        (Some(_), Some(_)) => {
-            return Err(IntentError::validation(
-                "Use activity_id alone, or date with an optional description_contains filter.",
-            ));
-        }
-        (None, None) => {
-            return Err(IntentError::validation(
-                "Provide either activity_id or date to identify the recorded activity.",
-            ));
-        }
+        (None, Some(date)) => parse_date(date, "date").map(|_| ()),
+        (Some(_), Some(_)) => Err(IntentError::validation(
+            "Use activity_id alone, or date with an optional description_contains filter.",
+        )),
+        (None, None) => Err(IntentError::validation(
+            "Provide either activity_id or date to identify the recorded activity.",
+        )),
     }
+}
 
+fn validate_mutation_payload(parsed: &AnnotateActivityInput) -> Result<(), IntentError> {
     let has_lactate = parsed
         .lactate_samples
         .as_ref()
@@ -228,49 +210,27 @@ fn decode_and_validate_input(input: &Value) -> Result<AnnotateActivityInput, Int
         ));
     }
 
-    if let Some(note) = parsed.note.as_deref()
-        && note.chars().count() > MAX_GENERAL_NOTE_CHARS
-    {
-        return Err(IntentError::validation(format!(
-            "note exceeds maximum length of {MAX_GENERAL_NOTE_CHARS} characters."
-        )));
-    }
-
     if parsed.clock_offset_s.abs() > MAX_CLOCK_OFFSET_SECS {
         return Err(IntentError::validation(format!(
             "clock_offset_s must be within ±{MAX_CLOCK_OFFSET_SECS} seconds."
         )));
     }
 
+    if parsed.merge_existing && !parsed.target.writes_activity() {
+        return Err(IntentError::validation(
+            "merge_existing requires target 'description' or 'both' (activity comments are append-only).",
+        ));
+    }
+
+    if let Some(note) = parsed.note.as_deref() {
+        validate_general_note(note).map_err(IntentError::validation)?;
+    }
+
     if let Some(samples) = parsed.lactate_samples.as_ref() {
-        if samples.is_empty() {
-            return Err(IntentError::validation(
-                "lactate_samples must not be empty when provided.",
-            ));
-        }
-        if samples.len() > MAX_LACTATE_SAMPLES {
-            return Err(IntentError::validation(format!(
-                "Too many lactate_samples ({}). Maximum per call is {MAX_LACTATE_SAMPLES}.",
-                samples.len()
-            )));
-        }
-        let dummy_date = chrono::NaiveDate::from_ymd_opt(2026, 1, 1);
-        for (idx, sample) in samples.iter().enumerate() {
-            validate_lactate_mmol(sample.mmol_l)
-                .map_err(|msg| IntentError::validation(format!("lactate_samples[{idx}]: {msg}")))?;
-            if let Some(iv) = sample.interval_index
-                && iv == 0
-            {
-                return Err(IntentError::validation(format!(
-                    "lactate_samples[{idx}].interval_index must be 1-based (>= 1)."
-                )));
-            }
-            if let Some(ts) = sample.timestamp.as_deref() {
-                parse_sample_timestamp(ts, dummy_date).map_err(|msg| {
-                    IntentError::validation(format!("lactate_samples[{idx}]: {msg}"))
-                })?;
-            }
-        }
+        let domain_inputs: Vec<LactateSampleInput> =
+            samples.iter().map(LactateSampleInput::from).collect();
+        validate_lactate_sample_batch(&domain_inputs, parsed.clock_offset_s)
+            .map_err(IntentError::validation)?;
     }
 
     if let Some(fields) = parsed.custom_fields.as_ref() {
@@ -279,86 +239,28 @@ fn decode_and_validate_input(input: &Value) -> Result<AnnotateActivityInput, Int
                 "custom_fields require target 'description' or 'both' (comments cannot set custom activity fields).",
             ));
         }
-        validate_custom_fields(fields)?;
+        validate_custom_activity_fields(fields).map_err(IntentError::validation)?;
     }
 
-    Ok(parsed)
-}
-
-fn validate_custom_fields(fields: &Map<String, Value>) -> Result<(), IntentError> {
-    for (key, value) in fields {
-        let trimmed = key.trim();
-        if trimmed.is_empty()
-            || !trimmed
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_')
-        {
-            return Err(IntentError::validation(format!(
-                "Invalid custom_fields key '{key}'. Use ASCII letters, digits, or underscores."
-            )));
-        }
-        if PROTECTED_ACTIVITY_FIELDS
-            .iter()
-            .any(|protected| protected.eq_ignore_ascii_case(trimmed))
-        {
-            return Err(IntentError::validation(format!(
-                "custom_fields cannot overwrite protected core activity field '{key}'."
-            )));
-        }
-        if value.is_object() || value.is_array() {
-            return Err(IntentError::validation(format!(
-                "custom_fields['{key}'] must be a scalar value (number, string, boolean, or null)."
-            )));
-        }
-    }
     Ok(())
 }
 
-fn build_alignment_table(samples: &[AlignedLactateSample]) -> ContentBlock {
-    let headers = vec![
-        "#".to_string(),
-        "Timing".to_string(),
-        "Interval".to_string(),
-        "HR".to_string(),
-        "Pace / Power".to_string(),
-        "Lactate".to_string(),
-        "Note".to_string(),
-    ];
-    let rows: Vec<Vec<String>> = samples
-        .iter()
-        .enumerate()
-        .map(|(i, s)| {
-            let interval = match (
-                s.interval_index,
-                s.interval_label.as_deref(),
-                s.post_rep_offset_s,
-            ) {
-                (Some(idx), Some(label), Some(off)) if off > 0 => {
-                    format!("#{idx} {label} (+{off}s)")
-                }
-                (Some(idx), Some(label), _) => format!("#{idx} {label}"),
-                (Some(idx), None, Some(off)) if off > 0 => format!("#{idx} (+{off}s)"),
-                (Some(idx), None, _) => format!("#{idx}"),
-                _ => "—".to_string(),
-            };
-            let hr = s
-                .hr_bpm
-                .map(|v| format!("{v} bpm"))
-                .unwrap_or_else(|| "—".to_string());
-            let out = s.pace_or_power.clone().unwrap_or_else(|| "—".to_string());
-            let note = s.note.clone().unwrap_or_else(|| "—".to_string());
-            vec![
-                (i + 1).to_string(),
-                format_sample_timing(s),
-                interval,
-                hr,
-                out,
-                format!("{:.1} mmol/L", s.mmol_l),
-                note,
-            ]
-        })
-        .collect();
-    ContentBlock::table(headers, rows)
+fn build_resolve_input(parsed: &AnnotateActivityInput) -> Value {
+    match (parsed.activity_id.as_deref(), parsed.date.as_deref()) {
+        (Some(id), _) => json!({ "activity_id": id }),
+        (None, Some(date)) => {
+            let mut map = Map::new();
+            map.insert("date".to_string(), Value::String(date.to_string()));
+            if let Some(filter) = parsed.description_contains.as_deref() {
+                map.insert(
+                    "description_contains".to_string(),
+                    Value::String(filter.to_string()),
+                );
+            }
+            Value::Object(map)
+        }
+        (None, None) => unreachable!("validated by validate_target_selector"),
+    }
 }
 
 #[async_trait]
@@ -405,22 +307,7 @@ impl IntentHandler for AnnotateActivityHandler {
         ctx: &ExecutionContext,
     ) -> Result<IntentOutput, IntentError> {
         let parsed = decode_and_validate_input(&input)?;
-
-        let resolve_input = match (parsed.activity_id.as_deref(), parsed.date.as_deref()) {
-            (Some(id), _) => json!({ "activity_id": id }),
-            (None, Some(date)) => {
-                let mut map = Map::new();
-                map.insert("date".to_string(), Value::String(date.to_string()));
-                if let Some(filter) = parsed.description_contains.as_deref() {
-                    map.insert(
-                        "description_contains".to_string(),
-                        Value::String(filter.to_string()),
-                    );
-                }
-                Value::Object(map)
-            }
-            (None, None) => unreachable!("validated above"),
-        };
+        let resolve_input = build_resolve_input(&parsed);
 
         let (date, activity, prefetched_detail) =
             match resolve_single_activity(&resolve_input, client.as_ref()).await? {
@@ -453,7 +340,7 @@ impl IntentHandler for AnnotateActivityHandler {
             .get("source")
             .and_then(Value::as_str)
             .unwrap_or("UNKNOWN");
-        if source.eq_ignore_ascii_case("STRAVA") {
+        if is_strava_source(source) {
             return Err(IntentError::validation(format!(
                 "Activity '{}' ({date}) comes from STRAVA, which Intervals.icu marks read-only via the API. \
                  Sync workouts directly from Suunto/Garmin/Coros/Wahoo or upload the FIT file to annotate them.",
@@ -470,26 +357,18 @@ impl IntentHandler for AnnotateActivityHandler {
                 .ok();
             let timeline_ctx =
                 build_timeline_context(Some(&workout_detail), intervals_payload.as_ref());
+            let domain_inputs: Vec<LactateSampleInput> =
+                raw_samples.iter().map(LactateSampleInput::from).collect();
 
-            let domain_inputs: Vec<LactateSampleInput> = raw_samples
-                .iter()
-                .map(|s| LactateSampleInput {
-                    mmol_l: s.mmol_l,
-                    timestamp: s.timestamp.clone(),
-                    elapsed_s: s.elapsed_s,
-                    interval_index: s.interval_index,
-                    note: s.note.clone(),
-                })
-                .collect();
-
-            let aligned = align_lactate_samples(
-                &domain_inputs,
-                &timeline_ctx,
-                streams_payload.as_ref(),
-                parsed.clock_offset_s,
+            Some(
+                align_lactate_samples(
+                    &domain_inputs,
+                    &timeline_ctx,
+                    streams_payload.as_ref(),
+                    parsed.clock_offset_s,
+                )
+                .map_err(IntentError::validation)?,
             )
-            .map_err(IntentError::validation)?;
-            Some(aligned)
         } else {
             None
         };
@@ -559,23 +438,25 @@ impl IntentHandler for AnnotateActivityHandler {
             .flat_map(|s| s.warnings.iter().cloned())
             .collect();
 
+        let view = AnnotationView {
+            activity_name,
+            activity_id: &activity.id,
+            date: &date,
+            source,
+            target: parsed.target,
+            device: parsed.device.as_deref(),
+            aligned_samples: aligned_samples.as_deref(),
+            lactate_block: final_lactate_block.as_deref(),
+            updated_description: updated_description.as_deref(),
+            comment_content: comment_content.as_deref(),
+            custom_fields: parsed.custom_fields.as_ref(),
+            warnings: &warnings,
+        };
+
         if parsed.dry_run {
-            return Ok(render_preview(
-                activity_name,
-                &activity.id,
-                &date,
-                source,
-                parsed.target,
-                parsed.device.as_deref(),
-                aligned_samples.as_deref(),
-                final_lactate_block.as_deref(),
-                updated_description.as_deref(),
-                parsed.custom_fields.as_ref(),
-                &warnings,
-            ));
+            return Ok(render_preview(&view));
         }
 
-        // Apply mutations.
         let mut written_targets = Vec::new();
         if !activity_update_payload.is_empty() {
             client
@@ -591,24 +472,31 @@ impl IntentHandler for AnnotateActivityHandler {
                 written_targets.push(format!("{} custom field(s)", custom.len()));
             }
         }
+
         if let Some(comment) = comment_content.as_deref() {
             client
                 .send_activity_message(&activity.id, comment)
                 .await
-                .map_err(|e| IntentError::api(format!("Failed to post activity comment: {e}")))?;
+                .map_err(|e| {
+                    if !written_targets.is_empty() {
+                        tracing::warn!(
+                            activity_id = %activity.id,
+                            written = %written_targets.join(", "),
+                            error = %e,
+                            "Partial annotate_activity write: activity updated but comment failed"
+                        );
+                        IntentError::api(format!(
+                            "Partial update: {} succeeded, but posting the activity comment failed: {e}. Inspect the activity before retrying.",
+                            written_targets.join(" and ")
+                        ))
+                    } else {
+                        IntentError::api(format!("Failed to post activity comment: {e}"))
+                    }
+                })?;
             written_targets.push("activity comment".to_string());
         }
 
-        Ok(render_applied(
-            activity_name,
-            &activity.id,
-            &date,
-            source,
-            &written_targets,
-            aligned_samples.as_deref(),
-            final_lactate_block.as_deref(),
-            &warnings,
-        ))
+        Ok(render_applied(&view, &written_targets))
     }
 
     fn requires_idempotency_token(&self) -> bool {
@@ -622,167 +510,6 @@ impl IntentHandler for AnnotateActivityHandler {
     fn validate_before_write(&self, input: &Value) -> Result<(), IntentError> {
         Self::validate_before_write(input)
     }
-}
-
-fn render_unresolved_activity(report: AnalyzeReport) -> IntentOutput {
-    match report {
-        AnalyzeReport::SingleEmpty { date, filter } => {
-            IntentOutput::new(single_no_activities_blocks(&date, filter.as_deref()))
-                .with_next_actions(vec![
-                    "Verify the local workout date or pass `activity_id` directly.".to_string(),
-                ])
-        }
-        AnalyzeReport::SingleMultiple {
-            date,
-            filter,
-            activities,
-        } => {
-            let summaries: Vec<_> = activities.iter().map(|c| &c.summary).collect();
-            IntentOutput::new(single_multiple_activities_blocks(
-                &date,
-                filter.as_deref(),
-                &summaries,
-            ))
-            .with_next_actions(vec![
-                "Re-run `annotate_activity` with the exact `activity_id` from the list above."
-                    .to_string(),
-            ])
-        }
-        _ => IntentOutput::markdown("Could not resolve a unique recorded activity."),
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_preview(
-    activity_name: &str,
-    activity_id: &str,
-    date: &str,
-    source: &str,
-    target: AnnotationTarget,
-    device: Option<&str>,
-    aligned_samples: Option<&[AlignedLactateSample]>,
-    lactate_block: Option<&str>,
-    updated_description: Option<&str>,
-    custom_fields: Option<&Map<String, Value>>,
-    warnings: &[String],
-) -> IntentOutput {
-    let mut content = vec![ContentBlock::markdown(format!(
-        "# Activity Annotation Preview (dry_run)\n\n\
-             **Activity:** {activity_name} (`{activity_id}`)\n\
-             **Date:** {date} | **Source:** {source} | **Target:** `{}`",
-        target.as_str()
-    ))];
-
-    if let Some(dev) = sanitize_device(device) {
-        content.push(ContentBlock::markdown(format!("**Device:** {dev}")));
-    }
-
-    if let Some(samples) = aligned_samples {
-        content.push(ContentBlock::markdown("## Blood Lactate Alignment Preview"));
-        content.push(build_alignment_table(samples));
-    }
-
-    if !warnings.is_empty() {
-        let warning_lines = warnings
-            .iter()
-            .map(|w| format!("- {w}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        content.push(ContentBlock::markdown(format!(
-            "## Alignment Warnings\n{warning_lines}"
-        )));
-    }
-
-    if let Some(block) = lactate_block {
-        content.push(ContentBlock::markdown(format!(
-            "## Structured Block Preview\n```text\n{block}\n```"
-        )));
-    } else if let Some(desc) = updated_description {
-        content.push(ContentBlock::markdown(format!(
-            "## Updated Description Preview\n```text\n{desc}\n```"
-        )));
-    }
-
-    if let Some(fields) = custom_fields
-        && !fields.is_empty()
-    {
-        let rows = fields
-            .iter()
-            .map(|(k, v)| vec![k.clone(), v.to_string()])
-            .collect();
-        content.push(ContentBlock::markdown("## Custom Fields Preview"));
-        content.push(ContentBlock::table(
-            vec!["Field".to_string(), "Value".to_string()],
-            rows,
-        ));
-    }
-
-    let mut next_actions = vec![format!(
-        "Apply by re-running `annotate_activity` for activity_id `{activity_id}` with `dry_run: false` and a fresh `idempotency_token`."
-    )];
-    if !warnings.is_empty() {
-        next_actions.push(
-            "Adjust `clock_offset_s` or verify the workout date before applying.".to_string(),
-        );
-    }
-
-    IntentOutput::new(content)
-        .with_next_actions(next_actions)
-        .with_metadata(OutputMetadata {
-            total_count: aligned_samples.and_then(|s| u32::try_from(s.len()).ok()),
-            ..Default::default()
-        })
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_applied(
-    activity_name: &str,
-    activity_id: &str,
-    date: &str,
-    source: &str,
-    written_targets: &[String],
-    aligned_samples: Option<&[AlignedLactateSample]>,
-    lactate_block: Option<&str>,
-    warnings: &[String],
-) -> IntentOutput {
-    let mut content = vec![ContentBlock::markdown(format!(
-        "# Activity Annotated\n\n\
-         **Activity:** {activity_name} (`{activity_id}`)\n\
-         **Date:** {date} | **Source:** {source}\n\
-         **Updated:** {}",
-        written_targets.join(", ")
-    ))];
-
-    if let Some(samples) = aligned_samples {
-        content.push(ContentBlock::markdown("## Recorded Blood Lactate"));
-        content.push(build_alignment_table(samples));
-    }
-
-    if !warnings.is_empty() {
-        let warning_lines = warnings
-            .iter()
-            .map(|w| format!("- {w}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        content.push(ContentBlock::markdown(format!(
-            "## Alignment Warnings\n{warning_lines}"
-        )));
-    }
-
-    if let Some(block) = lactate_block {
-        content.push(ContentBlock::markdown(format!(
-            "## Stored Block\n```text\n{block}\n```"
-        )));
-    }
-
-    IntentOutput::new(content)
-        .with_next_actions(vec![format!(
-            "Inspect the updated workout with `analyze_training` (`target_type: \"single\"`, `activity_id: \"{activity_id}\"`, `analysis_type: \"detailed\"`)."
-        )])
-        .with_metadata(OutputMetadata {
-            total_count: aligned_samples.and_then(|s| u32::try_from(s.len()).ok()),
-            ..Default::default()
-        })
 }
 
 #[cfg(test)]

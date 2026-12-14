@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [5.1.0] - 2026-12-14
+
+### Added
+- Add `annotate_activity` intent (10th curated tool, ADR-0017) to attach capillary blood lactate measurements (`mmol/L`), workout notes, and scalar custom fields to completed recorded activities without requiring Intervals.icu Supporter. Supports ISO-8601, US `MM/DD/YYYY HH:MM`, European `DD.MM.YYYY HH:MM`, and clock-only `HH:MM` timestamps, deterministic alignment to `WORK` intervals (attributing draws taken within 90s after a work rep back to that rep) and 30s stream lookback, `[Blood Lactate] ... [/Blood Lactate]` upsert/merge in `activity.description` and/or activity comments, `dry_run` preview, `STRAVA` read-only preflight rejection, and SQLite `OperationJournal` idempotency protection.
+- Surface a `Blood Lactate` table automatically across all single-workout `analyze_training` modes (`summary`, `detailed`, `intervals`, `streams`) by reading `[Blood Lactate]` from activity descriptions or comments, with fallback to native Intervals.icu interval lactate fields (`average_lactate`/`max_lactate`) and `lactate` streams. Strip complete structured blocks from `Workout Notes` and `Workout Comments` to avoid duplication and truncation.
+- Ship the eleventh embedded coaching skill (`intervals-annotate-activity` with `references/lactate.md`) and cross-link related skills.
+- Add `IntervalsClient::send_activity_message` (`POST /api/v1/activity/{id}/messages`) and `activity_id` validation on `update_activity` in `intervals_icu_client` (`2.20.0`).
+
+### Other
+- No new dependencies, configuration, or wire-format breaking changes. `rmcp` remains `3.13.0`, MSRV remains `1.99`, and `intervals_icu_client` is now `2.20.0`.
+
 ## [5.0.0] - 2026-12-12
 
 ### Breaking changes

@@ -1,6 +1,6 @@
 [package]
 name = "intervals_icu_client"
-version = "2.19.1"
+version = "2.20.0"
 edition = "2024"
 
 [lib]

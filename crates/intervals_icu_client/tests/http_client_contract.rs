@@ -595,17 +595,17 @@ async fn send_activity_message_posts_trimmed_content_and_validates_inputs() {
         .send_activity_message("i98765", "   ")
         .await
         .expect_err("blank message content must fail validation");
-    assert!(matches!(
+    std::assert_matches!(
         empty_err,
         intervals_icu_client::IntervalsError::Validation(_)
-    ));
+    );
 
     let bad_id_err = client
         .send_activity_message("../evil", "valid")
         .await
         .expect_err("invalid activity id must fail validation");
-    assert!(matches!(
+    std::assert_matches!(
         bad_id_err,
         intervals_icu_client::IntervalsError::Validation(_)
-    ));
+    );
 }

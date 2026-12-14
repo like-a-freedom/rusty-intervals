@@ -1,6 +1,6 @@
 //! Embedded coaching skills and their native MCP resource binding (ADR-0015).
 
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 
 use rmcp::ErrorData;
 use rmcp::model::{
@@ -116,13 +116,10 @@ impl Catalog {
 }
 
 fn catalog() -> Result<&'static Catalog, ErrorData> {
-    static CATALOG: OnceLock<Result<Catalog, String>> = OnceLock::new();
-    CATALOG
-        .get_or_init(Catalog::build)
-        .as_ref()
-        .map_err(|error| {
-            ErrorData::internal_error(format!("Embedded skill catalog: {error}"), None)
-        })
+    static CATALOG: LazyLock<Result<Catalog, String>> = LazyLock::new(Catalog::build);
+    CATALOG.as_ref().map_err(|error| {
+        ErrorData::internal_error(format!("Embedded skill catalog: {error}"), None)
+    })
 }
 
 pub(crate) fn list(request: Option<PaginatedRequestParams>) -> Result<ListSkillsResult, ErrorData> {

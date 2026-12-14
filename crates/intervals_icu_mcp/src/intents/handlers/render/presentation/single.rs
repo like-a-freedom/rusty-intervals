@@ -204,6 +204,36 @@ pub(crate) fn append_upstream_fallback_warning(content: &mut Vec<ContentBlock>) 
     ));
 }
 
+pub(crate) fn append_recorded_laps_reference_section(
+    content: &mut Vec<ContentBlock>,
+    output_header: &str,
+    lap_rows: Vec<Vec<String>>,
+    total_laps: usize,
+) {
+    if lap_rows.is_empty() {
+        return;
+    }
+    let truncated_note = if total_laps > lap_rows.len() {
+        format!(" (showing first {} of {total_laps})", lap_rows.len())
+    } else {
+        String::new()
+    };
+    content.push(ContentBlock::markdown(format!(
+        "Intervals.icu Recorded Laps (Reference){truncated_note}\n  Device/Intervals.icu recorded intervals for reference alongside local stream detection."
+    )));
+    content.push(ContentBlock::table(
+        vec![
+            "#".into(),
+            "Type".into(),
+            "Start".into(),
+            "Duration".into(),
+            "Avg HR".into(),
+            output_header.into(),
+        ],
+        lap_rows,
+    ));
+}
+
 pub(crate) fn append_upstream_reference_section(
     content: &mut Vec<ContentBlock>,
     output_header: &str,

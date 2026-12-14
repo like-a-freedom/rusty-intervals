@@ -77,6 +77,46 @@ fn effective_client_ip(headers: &axum::http::HeaderMap, peer: std::net::SocketAd
         .unwrap_or_else(|| peer.to_string())
 }
 
+/// Maximum visible characters logged from an inbound `User-Agent` header.
+const MAX_USER_AGENT_LOG_CHARS: usize = 160;
+
+/// Sanitize an inbound `User-Agent` header for structured access logs on 4xx/5xx responses.
+fn sanitize_user_agent(headers: &axum::http::HeaderMap) -> String {
+    let Some(raw) = headers
+        .get(axum::http::header::USER_AGENT)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return "none".to_string();
+    };
+    let cleaned: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_graphic() || c == ' ' {
+                c
+            } else {
+                ' '
+            }
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if cleaned.is_empty() {
+        return "none".to_string();
+    }
+    cleaned.chars().take(MAX_USER_AGENT_LOG_CHARS).collect()
+}
+
+/// Resolve the public request path for access logs, preserving any outer
+/// `MCP_PUBLIC_BASE_PATH` prefix captured in Axum's [`axum::extract::OriginalUri`].
+fn resolved_request_path(request: &axum::extract::Request) -> String {
+    request
+        .extensions()
+        .get::<axum::extract::OriginalUri>()
+        .map(|orig| orig.0.path().to_string())
+        .unwrap_or_else(|| request.uri().path().to_string())
+}
+
 /// Outermost HTTP middleware: assigns one `request_id` per request (adopting
 /// a valid inbound `X-Request-ID` when present per correlation-ID practice),
 /// exposes it to inner layers, echoes it on the response for client-side
@@ -96,7 +136,8 @@ pub async fn request_id_middleware(
     .map(str::to_string)
     .unwrap_or_else(new_request_id);
     let method = request.method().clone();
-    let path = request.uri().path().to_string();
+    let path = resolved_request_path(&request);
+    let user_agent = sanitize_user_agent(request.headers());
     let client_ip = match request
         .extensions()
         .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
@@ -126,6 +167,7 @@ pub async fn request_id_middleware(
                 %method,
                 %path,
                 %client_ip,
+                user_agent = %user_agent,
                 status = status.as_u16(),
                 latency_ms,
                 "http request failed"
@@ -136,6 +178,7 @@ pub async fn request_id_middleware(
                 %method,
                 %path,
                 %client_ip,
+                user_agent = %user_agent,
                 status = status.as_u16(),
                 latency_ms,
                 "http request completed"
@@ -255,5 +298,44 @@ mod tests {
             192, 168, 1, 5
         ])));
         assert!(!is_trusted_proxy_peer(std::net::IpAddr::from([8, 8, 8, 8])));
+    }
+
+    #[test]
+    fn sanitize_user_agent_handles_missing_control_chars_and_length_cap() {
+        let empty = axum::http::HeaderMap::new();
+        assert_eq!(sanitize_user_agent(&empty), "none");
+
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            axum::http::header::USER_AGENT,
+            axum::http::HeaderValue::from_static("  zeroclaw/0.9.1  reqwest/0.13  "),
+        );
+        assert_eq!(sanitize_user_agent(&headers), "zeroclaw/0.9.1 reqwest/0.13");
+
+        let mut long_headers = axum::http::HeaderMap::new();
+        let long_val = "x".repeat(220);
+        long_headers.insert(
+            axum::http::header::USER_AGENT,
+            axum::http::HeaderValue::from_str(&long_val).unwrap(),
+        );
+        assert_eq!(
+            sanitize_user_agent(&long_headers).len(),
+            MAX_USER_AGENT_LOG_CHARS
+        );
+    }
+
+    #[test]
+    fn resolved_request_path_prefers_original_uri_under_nested_base_path() {
+        let mut req = axum::http::Request::builder()
+            .uri("/mcp")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        assert_eq!(resolved_request_path(&req), "/mcp");
+
+        req.extensions_mut()
+            .insert(axum::extract::OriginalUri(axum::http::Uri::from_static(
+                "/intervals/mcp",
+            )));
+        assert_eq!(resolved_request_path(&req), "/intervals/mcp");
     }
 }

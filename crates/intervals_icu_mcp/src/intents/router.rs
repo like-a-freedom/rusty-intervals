@@ -12,6 +12,14 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use tracing::{debug, info};
 
+/// Tenant and ownership scope for routing an intent call.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct RouteScope<'a> {
+    pub athlete_id: Option<&'a str>,
+    pub base_url: Option<&'a str>,
+    pub owner: Option<&'a str>,
+}
+
 #[derive(Clone)]
 pub struct IntentRouter {
     handlers: Arc<HashMap<String, Box<dyn IntentHandler>>>,
@@ -74,14 +82,40 @@ impl IntentRouter {
         owner: Option<&str>,
         ctx: &ExecutionContext,
     ) -> Result<IntentOutput, IntentError> {
+        self.route_with_client_and_context(
+            self.client.clone(),
+            name,
+            input,
+            RouteScope {
+                athlete_id,
+                base_url,
+                owner,
+            },
+            ctx,
+        )
+        .await
+    }
+
+    pub(crate) async fn route_with_client_and_context(
+        &self,
+        client: Arc<dyn IntervalsClient>,
+        name: &str,
+        input: Value,
+        scope: RouteScope<'_>,
+        ctx: &ExecutionContext,
+    ) -> Result<IntentOutput, IntentError> {
+        let RouteScope {
+            athlete_id,
+            base_url,
+            owner,
+        } = scope;
         let start = std::time::Instant::now();
-        info!(
+        debug!(
             tool = name,
             athlete_id = athlete_id.unwrap_or("unknown"),
             "Tool call started"
         );
 
-        debug!("Routing intent: {}", name);
         let handler = self
             .handlers
             .get(name)
@@ -106,7 +140,7 @@ impl IntentRouter {
                         () = ctx.cancel.cancelled() => Err(IntentError::cancelled(format!(
                             "dry-run intent '{name}' cancelled"
                         ))),
-                        res = handler.execute_with_context(input, self.client.clone(), None, ctx) => res,
+                        res = handler.execute_with_context(input, client.clone(), None, ctx) => res,
                     }
                 } else {
                     let validation = handler.validate_before_write(&input);
@@ -135,7 +169,7 @@ impl IntentRouter {
                                     handler
                                         .execute_with_context(
                                             input.clone(),
-                                            self.client.clone(),
+                                            client.clone(),
                                             None,
                                             ctx,
                                         )
@@ -154,14 +188,14 @@ impl IntentRouter {
                 () = ctx.cancel.cancelled() => Err(IntentError::cancelled(format!(
                     "read-only intent '{name}' cancelled"
                 ))),
-                res = handler.execute_with_context(input, self.client.clone(), None, ctx) => res,
+                res = handler.execute_with_context(input, client.clone(), None, ctx) => res,
             }
         };
 
         // Post-execution enrichment (e.g., attaching read-only live assignment
         // context on replay without delaying or blocking journaled writes).
         if let Ok(output) = &mut result {
-            handler.enrich_output(output, self.client.as_ref()).await;
+            handler.enrich_output(output, client.as_ref()).await;
         }
 
         let duration = start.elapsed().as_secs_f64();
@@ -175,7 +209,7 @@ impl IntentRouter {
             metrics::record_athlete_activity(aid);
         }
 
-        info!(
+        debug!(
             tool = name,
             athlete_id = athlete_id.unwrap_or("unknown"),
             duration_secs = duration,
@@ -2121,5 +2155,81 @@ mod tests {
                 handler.name()
             );
         }
+    }
+
+    #[tokio::test]
+    async fn route_with_client_and_context_uses_per_request_client_without_rebuilding_router() {
+        struct ClientNameHandler;
+
+        #[async_trait::async_trait]
+        impl IntentHandler for ClientNameHandler {
+            fn name(&self) -> &'static str {
+                "probe_client"
+            }
+
+            fn description(&self) -> &'static str {
+                "Probe client"
+            }
+
+            fn input_schema(&self) -> Value {
+                json!({"type": "object"})
+            }
+
+            async fn execute(
+                &self,
+                _input: Value,
+                client: Arc<dyn IntervalsClient>,
+                _cache: Option<&crate::intents::IdempotencyCache>,
+            ) -> Result<IntentOutput, IntentError> {
+                let profile = client
+                    .get_athlete_profile()
+                    .await
+                    .map_err(|e| IntentError::api(e.to_string()))?;
+                Ok(IntentOutput::markdown(profile.id))
+            }
+        }
+
+        let default_client = MockIntervalsClient {
+            athlete_profile: Some(intervals_icu_client::AthleteProfile {
+                id: "default-athlete".to_string(),
+                name: None,
+            }),
+            ..MockIntervalsClient::default()
+        };
+
+        let request_client = MockIntervalsClient {
+            athlete_profile: Some(intervals_icu_client::AthleteProfile {
+                id: "tenant-athlete-42".to_string(),
+                name: None,
+            }),
+            ..MockIntervalsClient::default()
+        };
+
+        let router = IntentRouter::new(
+            vec![Box::new(ClientNameHandler)],
+            Arc::new(default_client),
+            Arc::new(IdempotencyMiddleware::new()),
+        );
+
+        let output = router
+            .route_with_client_and_context(
+                Arc::new(request_client),
+                "probe_client",
+                json!({}),
+                RouteScope {
+                    athlete_id: Some("tenant-athlete-42"),
+                    base_url: Some("https://intervals.icu"),
+                    owner: Some("jwt-owner-1"),
+                },
+                &ExecutionContext::noop(),
+            )
+            .await
+            .expect("per-request client dispatch should succeed");
+
+        let rendered = match &output.content[0] {
+            crate::intents::ContentBlock::Markdown { markdown } => markdown.as_str(),
+            _ => "",
+        };
+        assert_eq!(rendered, "tenant-athlete-42");
     }
 }

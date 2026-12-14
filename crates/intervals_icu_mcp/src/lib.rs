@@ -92,7 +92,6 @@ pub struct IntervalsMcpHandler {
     client: Arc<dyn IntervalsClient>,
     dynamic_runtime: dynamic::DynamicRuntime,
     intent_router: Arc<IntentRouter>,
-    idempotency: Arc<IdempotencyMiddleware>,
     stdio_scope: Option<Arc<StdioOperationScope>>,
     transports: Arc<
         Mutex<HashMap<(String, String), intervals_icu_client::http_client::IntervalsTransport>>,
@@ -187,17 +186,12 @@ impl IntervalsMcpHandler {
         };
 
         let handlers = all_intent_handlers();
-        let intent_router = Arc::new(IntentRouter::new(
-            handlers,
-            client.clone(),
-            idempotency.clone(),
-        ));
+        let intent_router = Arc::new(IntentRouter::new(handlers, client.clone(), idempotency));
 
         Self {
             client,
             dynamic_runtime,
             intent_router,
-            idempotency,
             stdio_scope: None,
             transports: Arc::new(Mutex::new(HashMap::new())),
             dynamic_runtimes: Arc::new(Mutex::new(HashMap::new())),
@@ -863,12 +857,6 @@ impl ServerHandler for IntervalsMcpHandler {
         // are private implementation capabilities, never MCP tool names.
         let intent_result = match &client_for_request {
             Some(client) => {
-                let handlers = all_intent_handlers();
-                let router = Arc::new(intents::IntentRouter::new(
-                    handlers,
-                    client.clone(),
-                    self.idempotency.clone(),
-                ));
                 let base_url = Self::request_base_url(&context.extensions)
                     .unwrap_or_else(|| "https://intervals.icu".to_string());
                 let owner = Self::request_parts(&context.extensions)
@@ -877,13 +865,16 @@ impl ServerHandler for IntervalsMcpHandler {
                         cancel_bridge_task.abort();
                         ErrorData::internal_error("missing authenticated identity", None)
                     })?;
-                router
-                    .route_with_context(
+                self.intent_router
+                    .route_with_client_and_context(
+                        client.clone(),
                         intent_name,
                         serde_json::Value::Object(args.clone()),
-                        athlete_id.as_deref(),
-                        Some(&base_url),
-                        Some(&owner.0),
+                        intents::router::RouteScope {
+                            athlete_id: athlete_id.as_deref(),
+                            base_url: Some(&base_url),
+                            owner: Some(&owner.0),
+                        },
                         &exec_ctx,
                     )
                     .await

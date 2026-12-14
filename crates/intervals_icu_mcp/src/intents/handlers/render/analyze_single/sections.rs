@@ -56,16 +56,20 @@ pub(super) fn append_execution_sections(
     }
 }
 
-/// Derived coach-metric sections: power-duration anchors, W′ depletion,
-/// aerobic decoupling (ISDM) and the fitness snapshot.
+/// Derived coach-metric sections: power-duration anchors (gated for power-relevant
+/// sports), W′ depletion, aerobic decoupling (ISDM) and the fitness snapshot.
 pub(super) fn append_derived_metric_sections(
     content: &mut Vec<ContentBlock>,
     workout_context: &CoachContext,
+    workout_detail: Option<&Value>,
+    streams: Option<&Value>,
 ) {
-    if let Some(block) = render_espe_section(
-        &workout_context.metrics.espe_anchors,
-        &workout_context.metrics.espe_derived,
-    ) {
+    if should_render_power_anchors(workout_detail, streams)
+        && let Some(block) = render_espe_section(
+            &workout_context.metrics.espe_anchors,
+            &workout_context.metrics.espe_derived,
+        )
+    {
         content.push(block);
     }
     if let Some(block) = render_wdrm_section(&workout_context.metrics.wdrm) {
@@ -80,6 +84,51 @@ pub(super) fn append_derived_metric_sections(
     if let Some(block) = render_fitness_snapshot(&workout_context.metrics.fitness) {
         content.push(block);
     }
+}
+
+/// Suppress cycling power-duration anchors (eFTP / W' / pMax) on running, walking,
+/// or swimming workouts that do not record power data.
+fn should_render_power_anchors(workout_detail: Option<&Value>, streams: Option<&Value>) -> bool {
+    let Some(obj) = workout_detail.and_then(Value::as_object) else {
+        return true;
+    };
+    let is_non_power_sport = obj.get("type").and_then(Value::as_str).is_some_and(|t| {
+        matches!(
+            t,
+            "Run"
+                | "TrailRun"
+                | "VirtualRun"
+                | "TrackRun"
+                | "Walk"
+                | "Hike"
+                | "Swim"
+                | "OpenWaterSwim"
+        )
+    });
+    if !is_non_power_sport {
+        return true;
+    }
+
+    let detail_has_power = [
+        "average_watts",
+        "icu_weighted_avg_watts",
+        "weighted_average_watts",
+    ]
+    .into_iter()
+    .any(|key| {
+        obj.get(key)
+            .and_then(Value::as_f64)
+            .is_some_and(|w| w > 0.0)
+    });
+    if detail_has_power {
+        return true;
+    }
+
+    streams
+        .and_then(Value::as_object)
+        .and_then(|s| s.get("watts"))
+        .and_then(Value::as_array)
+        .is_some_and(|arr| arr.iter().any(|v| v.as_f64().is_some_and(|w| w > 0.0)))
 }
 
 /// Histogram sections for the fetched payloads: HR (always), power

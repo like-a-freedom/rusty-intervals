@@ -46,7 +46,7 @@ pub fn parse_openapi_spec(
                     .get("operationId")
                     .and_then(Value::as_str)
                     .unwrap_or("<unnamed>");
-                tracing::warn!(
+                tracing::debug!(
                     operation_id = op_id,
                     path = %path,
                     method = method_name.to_uppercase(),

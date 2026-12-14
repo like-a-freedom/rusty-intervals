@@ -297,11 +297,11 @@ fn build_app_with_shutdown(
         .merge(mcp_route)
         .merge(health_route)
         .merge(metrics_route)
-        .layer(axum::middleware::from_fn(metrics::metrics_middleware))
-        .layer(axum::middleware::from_fn(request_id_middleware));
+        .layer(axum::middleware::from_fn(metrics::metrics_middleware));
 
     (
-        apply_public_base_path(app, &config.base_path),
+        apply_public_base_path(app, &config.base_path)
+            .layer(axum::middleware::from_fn(request_id_middleware)),
         Box::new(move || mcp_shutdown.cancel()),
     )
 }

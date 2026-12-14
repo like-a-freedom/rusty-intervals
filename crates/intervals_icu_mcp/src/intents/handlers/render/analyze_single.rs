@@ -135,7 +135,12 @@ pub(crate) fn render_single(report: SingleReport) -> crate::intents::IntentOutpu
         &workout_context,
     );
 
-    append_derived_metric_sections(&mut content, &workout_context);
+    append_derived_metric_sections(
+        &mut content,
+        &workout_context,
+        workout_detail,
+        fetched.streams.as_ref(),
+    );
 
     if analysis_mode.show_interval_section()
         && let Some(intervals) = intervals.as_ref()
@@ -699,5 +704,132 @@ mod tests {
         );
         assert!(comment_text.contains("Coach note"), "{comment_text}");
         assert!(!comment_text.contains("[/Blood Lactate]"), "{comment_text}");
+    }
+
+    #[test]
+    fn non_structured_or_trainer_local_detection_also_renders_intervals_icu_laps_reference() {
+        // Reproduces real-world treadmill VirtualRun (3x10min) where local stream detection
+        // returns non-structured/fartlek while Intervals.icu holds the recorded watch laps.
+        let detail = serde_json::json!({
+            "type": "VirtualRun",
+            "trainer": true,
+            "moving_time": 3595,
+            "distance": 8890.0
+        });
+        let upstream_laps = serde_json::json!([
+            {
+                "type": "RECOVERY",
+                "label": "Warmup",
+                "start_time": 0,
+                "moving_time": 600,
+                "average_heartrate": 131.0,
+                "average_speed": 2.4
+            },
+            {
+                "type": "WORK",
+                "label": "Rep 1",
+                "start_time": 600,
+                "moving_time": 600,
+                "average_heartrate": 165.0,
+                "average_speed": 3.57
+            },
+            {
+                "type": "WORK",
+                "label": "Rep 2",
+                "start_time": 1380,
+                "moving_time": 600,
+                "average_heartrate": 170.0,
+                "average_speed": 3.45
+            }
+        ]);
+        let mut report = report_with(FetchedAnalysisData {
+            workout_detail: Some(detail),
+            streams: Some(serde_json::json!({
+                "time": (0..60).collect::<Vec<_>>(),
+                "velocity_smooth": vec![3.0; 60],
+            })),
+            streams_state: SourceFetchState::Available,
+            intervals: Some(upstream_laps),
+            intervals_state: SourceFetchState::Available,
+            ..Default::default()
+        });
+        report.mode = SingleAnalysisMode::Intervals;
+
+        let full = rendered_all_content(&render_single(report));
+        assert!(
+            full.contains("Intervals.icu Recorded Laps (Reference)"),
+            "expected upstream laps reference table alongside non-structured/trainer local detection:\n{full}"
+        );
+        assert!(full.contains("WORK (Rep 1)"), "{full}");
+        assert!(full.contains("WORK (Rep 2)"), "{full}");
+        assert!(full.contains("10:00"), "{full}");
+        assert!(full.contains("165 bpm"), "{full}");
+    }
+
+    #[test]
+    fn running_metrics_normalize_cadence_intensity_pct_and_hide_cycling_power_anchors() {
+        let mut report = report_with(FetchedAnalysisData {
+            workout_detail: Some(serde_json::json!({
+                "type": "VirtualRun",
+                "trainer": true,
+                "moving_time": 3595,
+                "distance": 8890.0,
+                "average_speed": 2.42,
+                "average_cadence": 72.0,
+                "icu_intensity": 80.86,
+                "max_heartrate": 176
+            })),
+            ..Default::default()
+        });
+        report.mode = SingleAnalysisMode::Detailed;
+        report.context.metrics.espe_anchors = Some(EspePowerAnchors {
+            eftp: Some(384.0),
+            w_prime: Some(32_815.0),
+            p_max: Some(1606.0),
+            source: "profile_cycling".into(),
+            supported: true,
+        });
+
+        let full = rendered_all_content(&render_single(report));
+        assert!(
+            full.contains("144 spm"),
+            "running cadence 72 cycles/min should normalize to 144 spm:\n{full}"
+        );
+        assert!(
+            full.contains("0.81 (80.9%)"),
+            "percentage icu_intensity 80.86 should format as 0.81 (80.9%):\n{full}"
+        );
+        assert!(
+            !full.contains("Power-Duration Anchors"),
+            "cycling eFTP/W'/pMax must not clutter a non-power VirtualRun:\n{full}"
+        );
+
+        // Cycling activity still uses rpm for cadence and shows Power-Duration Anchors.
+        let mut ride_report = report_with(FetchedAnalysisData {
+            workout_detail: Some(serde_json::json!({
+                "type": "Ride",
+                "moving_time": 3600,
+                "distance": 32000.0,
+                "average_cadence": 88.0,
+                "icu_weighted_avg_watts": 240.0,
+                "icu_intensity": 78.5
+            })),
+            ..Default::default()
+        });
+        ride_report.mode = SingleAnalysisMode::Detailed;
+        ride_report.context.metrics.espe_anchors = Some(EspePowerAnchors {
+            eftp: Some(300.0),
+            w_prime: Some(20_000.0),
+            p_max: None,
+            source: "profile_cycling".into(),
+            supported: true,
+        });
+        let ride_full = rendered_all_content(&render_single(ride_report));
+        assert!(ride_full.contains("88 rpm"), "{ride_full}");
+        assert!(
+            ride_full.contains("0.79 (78.5%)") || ride_full.contains("0.78 (78.5%)"),
+            "{ride_full}"
+        );
+        assert!(ride_full.contains("Power-Duration Anchors"), "{ride_full}");
     }
 }

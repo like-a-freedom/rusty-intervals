@@ -51,12 +51,65 @@ pub fn build_basic_workout_metric_rows(workout_detail: Option<&Value>) -> Vec<Ve
     rows
 }
 
+fn is_running_or_walking_type(activity_type: &str) -> bool {
+    matches!(
+        activity_type,
+        "Run" | "TrailRun" | "VirtualRun" | "TrackRun" | "Walk" | "Hike"
+    )
+}
+
+fn is_cycling_type(activity_type: &str) -> bool {
+    matches!(
+        activity_type,
+        "Ride"
+            | "VirtualRide"
+            | "MountainBikeRide"
+            | "GravelRide"
+            | "EBikeRide"
+            | "EMountainBikeRide"
+            | "Handcycle"
+            | "Velomobile"
+    )
+}
+
+fn format_activity_cadence(cadence: f64, activity_type: Option<&str>) -> String {
+    match activity_type {
+        Some(t) if is_running_or_walking_type(t) => {
+            // Intervals.icu stores running cadence in strides/cycles per minute (~65-105);
+            // normalize to total steps per minute (spm) when in the single-leg range.
+            let spm = if cadence <= 120.0 {
+                cadence * 2.0
+            } else {
+                cadence
+            };
+            format!("{spm:.0} spm")
+        }
+        Some(t) if is_cycling_type(t) => format!("{cadence:.0} rpm"),
+        _ => format!("{cadence:.0} spm"),
+    }
+}
+
+fn format_intensity_factor(intensity: f64) -> String {
+    // Intervals.icu returns `icu_intensity` as a percentage (e.g. 80.86 => IF 0.81 / 80.9%),
+    // while some callers/fixtures supply decimal IF (e.g. 0.91).
+    if intensity > 2.5 {
+        format!("{:.2} ({:.1}%)", intensity / 100.0, intensity)
+    } else {
+        format!("{intensity:.2}")
+    }
+}
+
 pub fn build_detailed_workout_rows(workout_detail: Option<&Value>) -> Vec<Vec<String>> {
     let Some(obj) = workout_detail.and_then(Value::as_object) else {
         return Vec::new();
     };
 
     let mut rows = Vec::new();
+    let activity_type = obj
+        .get("type")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
 
     let moving_time = obj.get("moving_time").and_then(Value::as_i64).unwrap_or(0);
     let distance = obj.get("distance").and_then(Value::as_f64).unwrap_or(0.0);
@@ -69,7 +122,10 @@ pub fn build_detailed_workout_rows(workout_detail: Option<&Value>) -> Vec<Vec<St
     }
 
     if let Some(cadence) = numeric_value(obj, "average_cadence") {
-        rows.push(vec!["Cadence".into(), format!("{cadence:.0} spm")]);
+        rows.push(vec![
+            "Cadence".into(),
+            format_activity_cadence(cadence, activity_type),
+        ]);
     }
 
     if let Some(load) = extract_activity_load(workout_detail).map(|obs| obs.value) {
@@ -129,7 +185,10 @@ pub fn build_detailed_workout_rows(workout_detail: Option<&Value>) -> Vec<Vec<St
     }
 
     if let Some(intensity) = numeric_value(obj, "icu_intensity") {
-        rows.push(vec!["Intensity (IF)".into(), format!("{intensity:.2}")]);
+        rows.push(vec![
+            "Intensity (IF)".into(),
+            format_intensity_factor(intensity),
+        ]);
     }
 
     if let Some(vi) = numeric_value(obj, "icu_variability_index") {
@@ -314,6 +373,65 @@ pub fn build_activity_message_rows(
                 .unwrap_or_else(|| String::from("TEXT"));
 
             Some(vec![when, author, kind, content.to_string()])
+        })
+        .collect()
+}
+
+const MAX_RECORDED_LAP_REFERENCE_ROWS: usize = 25;
+
+pub fn build_recorded_laps_reference_rows(
+    intervals: &[Value],
+    streams: Option<&Value>,
+    output_kind: IntervalOutputKind,
+) -> Vec<Vec<String>> {
+    intervals
+        .iter()
+        .take(MAX_RECORDED_LAP_REFERENCE_ROWS)
+        .enumerate()
+        .filter_map(|(i, interval)| {
+            let obj = interval.as_object()?;
+            let kind = obj
+                .get("type")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("INTERVAL");
+            let label = obj
+                .get("label")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let type_col = match label {
+                Some(lbl) => format!("{kind} ({lbl})"),
+                None => kind.to_string(),
+            };
+            let start = ["start_time", "start_index"]
+                .into_iter()
+                .filter_map(|key| obj.get(key).and_then(Value::as_f64))
+                .find(|v| v.is_finite() && *v >= 0.0)
+                .map(|v| crate::domains::lactate::format_mm_ss(v.round() as i64))
+                .unwrap_or_else(|| NA.to_string());
+            let duration = ["moving_time", "elapsed_time"]
+                .into_iter()
+                .filter_map(|key| obj.get(key).and_then(Value::as_f64))
+                .find(|value| *value > 0.0)
+                .map(|value| crate::domains::lactate::format_mm_ss(value.round() as i64))
+                .unwrap_or_else(|| NA.to_string());
+            let avg_hr = interval_number(obj, "average_heartrate")
+                .map(|value| format!("{value:.0} bpm"))
+                .unwrap_or_else(|| NA.to_string());
+            let avg_output = derive_interval_output(obj, streams, output_kind)
+                .map(|value| value.format())
+                .unwrap_or_else(|| NA.to_string());
+
+            Some(vec![
+                (i + 1).to_string(),
+                type_col,
+                start,
+                duration,
+                avg_hr,
+                avg_output,
+            ])
         })
         .collect()
 }

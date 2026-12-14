@@ -73,9 +73,52 @@ pub(super) fn append_local_detection(
         content.push(ContentBlock::markdown(note.clone()));
     }
 
+    let should_attach_recorded_laps =
+        !matches!(
+            detection.session_kind,
+            interval_detection::SessionKind::StructuredIntervals
+        ) || is_trainer_or_virtual_activity(fetched.workout_detail.as_ref());
+    if should_attach_recorded_laps
+        && let Some(upstream_intervals) =
+            crate::domains::lactate::extract_raw_interval_slice(fetched.intervals.as_ref())
+        && !upstream_intervals.is_empty()
+    {
+        append_recorded_laps_reference(content, fetched, upstream_intervals);
+    }
+
     if upstream_failed {
         append_upstream_fallback_warning(content);
     }
+}
+
+fn is_trainer_or_virtual_activity(workout_detail: Option<&Value>) -> bool {
+    let Some(obj) = workout_detail.and_then(Value::as_object) else {
+        return false;
+    };
+    if obj.get("trainer").and_then(Value::as_bool) == Some(true) {
+        return true;
+    }
+    obj.get("type")
+        .and_then(Value::as_str)
+        .is_some_and(|t| matches!(t, "VirtualRun" | "VirtualRide" | "Treadmill"))
+}
+
+fn append_recorded_laps_reference(
+    content: &mut Vec<ContentBlock>,
+    fetched: &FetchedAnalysisData,
+    intervals: &[Value],
+) {
+    let output_kind = preferred_interval_output_kind(intervals, fetched.streams.as_ref());
+    let output_header = match output_kind {
+        IntervalOutputKind::Power => "Avg Power",
+        IntervalOutputKind::Pace => "Avg Pace",
+    };
+    let power_samples = fetched
+        .streams
+        .as_ref()
+        .filter(|_| matches!(output_kind, IntervalOutputKind::Power));
+    let lap_rows = build_recorded_laps_reference_rows(intervals, power_samples, output_kind);
+    append_recorded_laps_reference_section(content, output_header, lap_rows, intervals.len());
 }
 
 /// Structured-intervals session: header statistics plus an enriched

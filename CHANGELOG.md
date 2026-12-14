@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [5.1.2] - 2026-12-14
+
+### Added
+- Add per-athlete outbound upstream pacing, concurrency bounding, and shared `429` cooldown/retry (`UpstreamRateLimitConfig`, `UpstreamRateLimiter`, `IntervalsTransport::with_rate_limit`, ADR-0018) in `intervals_icu_client` (`2.21.0`). Defaults cap in-flight upstream requests per athlete at `3`, pace dispatches at `125 ms` (~8 req/s), honor numeric and RFC 2822 `Retry-After` headers (falling back to `400 ms` / `800 ms` / `1600 ms` backoff capped at `5 s`), release concurrency permits while waiting, and retry cloneable `GET`/`HEAD` requests up to 3 times while never auto-retrying mutating requests (`POST`/`PUT`/`PATCH`/`DELETE`).
+
+### Fixed
+- Fix inbound `/mcp` `MCP_RATE_LIMIT_PER_SECOND` semantics by converting requests per second into `tower_governor`'s nanosecond replenishment interval (`1_000_000_000 / rate`) instead of `per_second(rate)` (which meant 1 token every `rate` seconds), raise default `MCP_RATE_LIMIT_BURST` from `15` to `30`, and return `retry-after` headers on `/mcp` `429` rejections.
+- Short-circuit remaining per-activity detail fetches in `fetch_period_data` when `429` still persists after client retries and append an explicit partial-coverage warning instead of failing an entire multi-week report after partial details succeed.
+- Preserve upstream `429` (`FetchError::RateLimited`) and `Validation` errors in `RecoveryAssessmentEngine::build_report` instead of collapsing them into `500`, log the actual HTTP `method` (`GET`, `POST`, etc.) instead of `unknown`, and classify upstream `429` metrics/logs as `error_kind="rate_limited"` instead of `"4xx"`.
+
+### Other
+- No new dependencies, breaking MCP tool-surface changes, or wire-format changes. `rmcp` remains `3.13.0`, MSRV remains `1.99`, and `intervals_icu_client` is now `2.21.0`.
+
 ## [5.1.1] - 2026-12-14
 
 ### Fixed
